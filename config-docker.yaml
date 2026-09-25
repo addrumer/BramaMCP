@@ -1,0 +1,5 @@
+servers:
+  weather:
+    url: "http://weather-server:8001/sse"
+  math:
+    url: "http://math-server:8002/sse"

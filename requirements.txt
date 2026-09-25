@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+httpx
+pydantic
+mcp
+pytest
+pytest-asyncio
+pyyaml
+matplotlib

@@ -1,0 +1,9 @@
+{
+    "total_requests": 50,
+    "concurrency": 10,
+    "total_time_ms": 1286.9258999708109,
+    "success_rate": 1.0,
+    "p50_latency_ms": 198.80200002808124,
+    "p95_latency_ms": 290.616600017529,
+    "avg_latency_ms": 213.58023200184107
+}

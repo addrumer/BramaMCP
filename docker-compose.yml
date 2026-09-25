@@ -1,0 +1,49 @@
+version: '3.8'
+
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    ports:
+      - "8000:8000"
+    networks:
+      - mcp-network
+    depends_on:
+      weather-server:
+        condition: service_healthy
+      math-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  weather-server:
+    build:
+      context: .
+      dockerfile: mock_servers/weather_server/Dockerfile
+    networks:
+      - mcp-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/sse')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  math-server:
+    build:
+      context: .
+      dockerfile: mock_servers/math_server/Dockerfile
+    networks:
+      - mcp-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/sse')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+networks:
+  mcp-network:
+    driver: bridge
