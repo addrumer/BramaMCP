@@ -1,0 +1,11 @@
+# Konfiguracja bramy używana w testach (wskazywana przez tests/conftest.py).
+# Serwery dodają same testy, więc sekcja servers jest pusta.
+servers: {}
+
+clients:
+  assistant:
+    key_env: GATEWAY_API_KEY
+    allowed_tools: ["*"]
+  weather_bot:
+    key_env: GATEWAY_WEATHER_BOT_KEY
+    allowed_tools: ["weather__*"]

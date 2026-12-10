@@ -1,39 +1,22 @@
 import hmac
 import os
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
+from typing import Optional, Tuple
 
-# Moduł odpowiedzialny za klucze dostępowe bramy.
+from gateway.config import GatewayConfig
+
+# Moduł kontroli dostępu bramy.
+#
 # Brama rozróżnia dwie role:
-#   - klient MCP (asystent AI) - używa GATEWAY_API_KEY do połączeń /sse i /messages,
-#   - administrator - używa GATEWAY_ADMIN_KEY do API zarządczego (/api/servers, /api/metrics).
-# Rozdzielenie kluczy sprawia, że asystent AI nie może np. zarejestrować nowego serwera.
-
-
-@dataclass(frozen=True)
-class ApiKeys:
-    client_key: str
-    admin_key: str
-
-
-def load_api_keys() -> ApiKeys:
-    """Wczytuje klucze ze zmiennych środowiskowych.
-
-    Celowo nie ma wartości domyślnych zapisanych w kodzie - brama bez skonfigurowanych
-    kluczy odmawia startu, zamiast działać z publicznie znanym hasłem.
-    """
-    client_key = os.environ.get("GATEWAY_API_KEY", "").strip()
-    admin_key = os.environ.get("GATEWAY_ADMIN_KEY", "").strip()
-
-    missing = [name for name, value in (("GATEWAY_API_KEY", client_key), ("GATEWAY_ADMIN_KEY", admin_key)) if not value]
-    if missing:
-        raise RuntimeError(
-            f"Brak wymaganych zmiennych środowiskowych: {', '.join(missing)}. "
-            "Ustaw je (np. w pliku .env, wzór w .env.example) przed uruchomieniem bramy."
-        )
-    if hmac.compare_digest(client_key.encode(), admin_key.encode()):
-        raise RuntimeError("GATEWAY_API_KEY i GATEWAY_ADMIN_KEY muszą być różne.")
-
-    return ApiKeys(client_key=client_key, admin_key=admin_key)
+#   - klient MCP (asystent AI) - każdy ma własny klucz i własną listę dozwolonych narzędzi
+#     (sekcja `clients` w pliku konfiguracyjnym),
+#   - administrator - klucz GATEWAY_ADMIN_KEY, dostęp do API zarządczego (/api/servers, /api/metrics).
+#
+# Zasada najmniejszych uprawnień (Least Privilege): klient widzi i może wywołać wyłącznie
+# narzędzia pasujące do jego wzorców. Domyślnie nie ma dostępu do niczego.
+# Same klucze nigdy nie są zapisywane w pliku konfiguracyjnym - konfiguracja wskazuje tylko
+# nazwę zmiennej środowiskowej, w której klucz się znajduje.
 
 
 def keys_match(provided: str, expected: str) -> bool:
@@ -44,3 +27,99 @@ def keys_match(provided: str, expected: str) -> bool:
     porównuje całość.
     """
     return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
+@dataclass(frozen=True)
+class Client:
+    """Uwierzytelniony klient MCP (asystent AI) i jego uprawnienia."""
+    name: str
+    key: str
+    allowed_tools: Tuple[str, ...]
+
+    def can_use(self, tool_name: str) -> bool:
+        """Czy klient ma prawo do narzędzia o podanej (prefiksowanej) nazwie, np. 'weather__get_weather'.
+
+        Wzorce działają jak w powłoce: '*' oznacza dowolny ciąg znaków,
+        więc 'weather__*' obejmuje wszystkie narzędzia serwera weather, a '*' - wszystkie narzędzia.
+        """
+        return any(fnmatchcase(tool_name, pattern) for pattern in self.allowed_tools)
+
+    def __repr__(self) -> str:
+        # Klucz nie może trafić do logów ani komunikatów błędów
+        return f"Client(name={self.name!r}, allowed_tools={self.allowed_tools!r})"
+
+
+@dataclass(frozen=True)
+class AccessControl:
+    """Komplet danych uwierzytelniających bramy: klucz administratora i klienci MCP."""
+    admin_key: str
+    clients: Tuple[Client, ...]
+
+    def authenticate_client(self, provided_key: str) -> Optional[Client]:
+        """Zwraca klienta, do którego należy klucz, albo None dla nieznanego klucza.
+
+        Sprawdzamy wszystkie klucze (bez przerywania pętli), żeby czas odpowiedzi
+        nie zdradzał, który klient został dopasowany.
+        """
+        found = None
+        for client in self.clients:
+            if keys_match(provided_key, client.key):
+                found = client
+        return found
+
+    def is_admin(self, provided_key: str) -> bool:
+        return keys_match(provided_key, self.admin_key)
+
+
+def _read_key(env_name: str) -> str:
+    value = os.environ.get(env_name, "").strip()
+    if not value:
+        raise RuntimeError(
+            f"Brak wymaganej zmiennej środowiskowej {env_name}. "
+            "Ustaw ją (np. w pliku .env, wzór w .env.example) przed uruchomieniem bramy."
+        )
+    return value
+
+
+def load_access_control(config: GatewayConfig) -> AccessControl:
+    """Wczytuje klucz administratora i klucze klientów ze zmiennych środowiskowych.
+
+    Celowo nie ma wartości domyślnych zapisanych w kodzie - brama z niepełną konfiguracją
+    odmawia startu, zamiast działać z publicznie znanym hasłem albo bez kontroli dostępu.
+    """
+    admin_key = _read_key("GATEWAY_ADMIN_KEY")
+
+    if not config.clients:
+        raise RuntimeError(
+            "Brak klientów w sekcji 'clients' pliku konfiguracyjnego - nikt nie mógłby korzystać z bramy."
+        )
+
+    clients = tuple(
+        Client(name=name, key=_read_key(client.key_env), allowed_tools=tuple(client.allowed_tools))
+        for name, client in config.clients.items()
+    )
+
+    # Każdy klucz musi jednoznacznie wskazywać jedną tożsamość
+    all_keys = [("GATEWAY_ADMIN_KEY", admin_key)] + [(f"klienta '{c.name}'", c.key) for c in clients]
+    for i, (first_name, first_key) in enumerate(all_keys):
+        for second_name, second_key in all_keys[i + 1:]:
+            if keys_match(first_key, second_key):
+                raise RuntimeError(f"Klucze {first_name} i {second_name} muszą być różne.")
+
+    return AccessControl(admin_key=admin_key, clients=clients)
+
+
+# Klucz, pod którym middleware autoryzacyjny zapisuje uwierzytelnionego klienta w scope żądania ASGI
+CLIENT_SCOPE_KEY = "gateway.client"
+
+
+def client_from_context(context) -> Optional[Client]:
+    """Odczytuje klienta z kontekstu żądania MCP przekazywanego handlerom (router.py).
+
+    SDK MCP udostępnia w kontekście obiekt żądania HTTP (context.request), którego scope
+    uzupełnił wcześniej middleware autoryzacyjny. Brak klienta oznacza brak uprawnień.
+    """
+    request = getattr(context, "request", None)
+    scope = getattr(request, "scope", None) or {}
+    client = scope.get(CLIENT_SCOPE_KEY)
+    return client if isinstance(client, Client) else None

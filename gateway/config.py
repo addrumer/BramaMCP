@@ -60,8 +60,35 @@ class ServerConfig(BaseModel):
         return self
 
 
+# Konfiguracja klienta MCP (asystenta AI) i jego uprawnień.
+class ClientConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Nazwa zmiennej środowiskowej z kluczem klienta. Sam klucz nie trafia do pliku
+    # konfiguracyjnego, dzięki czemu plik można bezpiecznie trzymać w repozytorium.
+    key_env: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+    # Wzorce nazw narzędzi, do których klient ma dostęp, np. "weather__*" albo "math__calculate".
+    # Pusta lista = brak dostępu do jakiegokolwiek narzędzia (zasada najmniejszych uprawnień).
+    allowed_tools: List[str] = Field(default_factory=list)
+
+    @field_validator("allowed_tools")
+    @classmethod
+    def check_patterns(cls, patterns: List[str]) -> List[str]:
+        for pattern in patterns:
+            if not pattern.strip():
+                raise ValueError("Wzorzec narzędzia w 'allowed_tools' nie może być pusty.")
+        return patterns
+
+
+CLIENT_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
 class GatewayConfig(BaseModel):
-    servers: Dict[str, ServerConfig]
+    model_config = ConfigDict(extra="forbid")
+
+    servers: Dict[str, ServerConfig] = Field(default_factory=dict)
+    clients: Dict[str, ClientConfig] = Field(default_factory=dict)
 
     @field_validator("servers")
     @classmethod
@@ -69,6 +96,14 @@ class GatewayConfig(BaseModel):
         for name in servers:
             validate_server_name(name)
         return servers
+
+    @field_validator("clients")
+    @classmethod
+    def check_client_names(cls, clients: Dict[str, ClientConfig]) -> Dict[str, ClientConfig]:
+        for name in clients:
+            if not CLIENT_NAME_PATTERN.match(name):
+                raise ValueError(f"Niepoprawna nazwa klienta '{name}': dozwolone są litery, cyfry, '-' i '_'.")
+        return clients
 
 
 def load_config(config_path: str = "config.yaml") -> GatewayConfig:
