@@ -236,3 +236,36 @@ Te same pomiary (z pulą sesji), gdy klient łączy się z bramą przez SSE (`/s
 | stdio | 10 klientów jednocześnie | +22 ms | +15 ms | 379 wywołań/s | 487 wywołań/s |
 
 Tryb bezstanowy nie zwiększa narzutu: różnice między transportami są rzędu 1 ms, czyli na poziomie rozrzutu między powtórzeniami pomiaru. Wykres: `benchmarks/results/porownanie_klient_sse_vs_klient_http.png`.
+
+## Pomiary skalowalności
+
+Skrypt `benchmarks/scalability.py` sam uruchamia środowisko i wykonuje dwa eksperymenty:
+
+```bash
+python benchmarks/scalability.py --label wynik    # wynik w benchmarks/results/scalability_wynik.json
+python benchmarks/plot_scalability.py             # wykresy PNG (300 DPI) i tabele Markdown
+```
+
+**Eksperyment 1: liczba serwerów MCP.** Brama startuje z jednym serwerem, a kolejne (do 20, Streamable HTTP) są dodawane w trakcie działania przez API administracyjne. Mediana ze 100 żądań:
+
+| Serwery MCP | tools/list | tools/call |
+|---|---|---|
+| 1 | 7,2 ms | 7,6 ms |
+| 2 | 9,7 ms | 7,3 ms |
+| 5 | 16 ms | 7,3 ms |
+| 10 | 28 ms | 8,4 ms |
+| 20 | 52 ms | 8,4 ms |
+
+Czas wywołania narzędzia nie zależy od liczby serwerów: routing to wyszukanie serwera po prefiksie nazwy. Czas listowania rośnie liniowo, o około 2,3 ms na serwer. Serwery są odpytywane równolegle, więc nie wynika to z czekania na nie po kolei, lecz z pracy procesora bramy: odpowiedź każdego serwera jest przetwarzana (parsowanie, walidacja, zmiana nazw narzędzi) w jednej pętli zdarzeń. Możliwym usprawnieniem jest pamięć podręczna list narzędzi, odświeżana np. po powiadomieniu `notifications/tools/list_changed`.
+
+**Eksperyment 2: liczba klientów i instancji bramy.** Klienci łączą się przez bezstanowy endpoint `/mcp` i są przydzielani do instancji bramy po kolei, jak przez load balancer. Każda instancja ma własny serwer stdio. Obciążenie generuje 8 procesów naraz, bo pojedynczy proces Pythona nie wysyła więcej niż ok. 600 wywołań/s i sam ograniczałby wynik.
+
+| Instancje bramy | Przepustowość (50 klientów) | Opóźnienie p50 (50 klientów) |
+|---|---|---|
+| 1 | 510 wywołań/s | 95 ms |
+| 2 | 978 wywołań/s (1,9×) | 49 ms |
+| 4 | 1482 wywołań/s (2,9×) | 31 ms |
+
+Jedna instancja osiąga maksymalną przepustowość (ok. 520 wywołań/s) już przy 5 klientach. Dalszy wzrost liczby klientów wydłuża tylko kolejkę, więc opóźnienie rośnie liniowo. Dodanie instancji zwiększa przepustowość niemal proporcjonalnie (2 instancje) i dalej znacząco (4 instancje). Wzrost mniejszy niż 4× wynika z tego, że wszystkie procesy (instancje bramy, serwery i generator obciążenia) współdzielą procesor jednego komputera.
+
+Wykresy: `benchmarks/results/scalability_wynik_servers.png`, `benchmarks/results/scalability_wynik_clients.png`.
