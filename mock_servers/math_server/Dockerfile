@@ -8,4 +8,5 @@ COPY mock_servers/math_server/ /app/mock_servers/math_server/
 
 EXPOSE 8002
 
-CMD ["python", "-m", "mock_servers.math_server.main", "--port", "8002"]
+# Serwer udostępniany przez transport Streamable HTTP (endpoint /mcp)
+CMD ["python", "-m", "mock_servers.math_server.main", "--port", "8002", "--transport", "streamable-http"]

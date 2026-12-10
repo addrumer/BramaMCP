@@ -3,7 +3,7 @@ import ast
 import operator
 from mcp.server.mcpserver import MCPServer
 
-# Mock serwera matematycznego MCP komunikujący się za pośrednictwem transportu SSE
+# Mock serwera matematycznego MCP udostępniany przez wybrany transport (SSE, Streamable HTTP lub stdio)
 mcp = MCPServer("Math Server")
 
 # Bezpieczny ewaluator wyrażeń matematycznych oparty o drzewo AST.
@@ -41,7 +41,18 @@ def calculate(expression: str) -> str:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=8002, help="Port serwera SSE")
+    parser.add_argument("--port", type=int, default=8002, help="Port serwera (transporty sieciowe)")
+    parser.add_argument(
+        "--transport",
+        choices=["sse", "streamable-http", "stdio"],
+        default="sse",
+        help="Wariant transportu MCP, przez który serwer jest udostępniany",
+    )
     args = parser.parse_args()
-    
-    mcp.run(transport="sse", host="0.0.0.0", port=args.port)
+
+    if args.transport == "stdio":
+        # stdio: serwer rozmawia przez stdin/stdout procesu, który go uruchomił (np. bramy)
+        mcp.run(transport="stdio")
+    else:
+        # sse: endpoint /sse, streamable-http: endpoint /mcp
+        mcp.run(transport=args.transport, host="0.0.0.0", port=args.port)

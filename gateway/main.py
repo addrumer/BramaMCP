@@ -6,7 +6,8 @@ from starlette.responses import JSONResponse
 from mcp.server.sse import SseServerTransport
 
 from gateway.router import gateway_server
-from gateway.config import load_config, ServerConfig
+from pydantic import field_validator
+from gateway.config import load_config, ServerConfig, validate_server_name
 from gateway.registry import registry
 from gateway.metrics import metrics_registry
 from gateway.security import load_api_keys, keys_match
@@ -43,16 +44,42 @@ def verify_admin_key(credentials: HTTPAuthorizationCredentials = Security(securi
 
 admin_router = APIRouter(prefix="/api/servers", dependencies=[Depends(verify_admin_key)])
 
+class ServerRegistration(ServerConfig):
+    """Treść żądania POST /api/servers: nazwa serwera i jego konfiguracja (jak w pliku YAML)."""
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def check_name(cls, name: str) -> str:
+        return validate_server_name(name)
+
+def mask_secrets(config: ServerConfig) -> dict:
+    """Ukrywa wartości nagłówków i zmiennych środowiskowych (mogą zawierać tokeny do backendów)."""
+    data = config.model_dump()
+    data["headers"] = {key: "***" for key in config.headers}
+    if config.env is not None:
+        data["env"] = {key: "***" for key in config.env}
+    return data
+
 @admin_router.get("")
 async def get_servers():
-    """Zwraca słownik wszystkich aktualnie zarejestrowanych serwerów."""
-    return registry.get_all_servers()
+    """Zwraca słownik wszystkich aktualnie zarejestrowanych serwerów (bez wartości sekretów)."""
+    return {name: mask_secrets(config) for name, config in registry.get_all_servers().items()}
 
 @admin_router.post("")
-async def add_server(name: str, url: str):
+async def add_server(registration: ServerRegistration):
     """Dynamicznie rejestruje nowy serwer w pamięci bez konieczności restartu bramy."""
-    registry.add_server(name, ServerConfig(url=url))
-    return {"message": f"Server {name} added successfully."}
+    # Serwer stdio oznacza uruchomienie procesu na maszynie bramy. Przez API byłoby to
+    # równoznaczne z wykonywaniem dowolnych komend, dlatego stdio jest dozwolone
+    # wyłącznie w pliku konfiguracyjnym (wymaga dostępu do systemu plików bramy).
+    if registration.transport == "stdio":
+        raise HTTPException(
+            status_code=400,
+            detail="Serwery stdio można dodać wyłącznie w pliku konfiguracyjnym bramy.",
+        )
+    config = ServerConfig(**registration.model_dump(exclude={"name"}))
+    registry.add_server(registration.name, config)
+    return {"message": f"Server {registration.name} added successfully."}
 
 metrics_router = APIRouter(prefix="/api/metrics", dependencies=[Depends(verify_admin_key)])
 
