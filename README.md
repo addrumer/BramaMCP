@@ -10,13 +10,22 @@ Projekt zrealizowany w ramach części praktycznej Pracy Inżynierskiej.
 
 ## Uruchomienie Środowiska (Docker)
 
+Brama wymaga dwóch kluczy dostępowych i bez nich nie wystartuje:
+- `GATEWAY_API_KEY` – klucz klientów MCP (asystentów AI), używany przy połączeniach `/sse` i `/messages`,
+- `GATEWAY_ADMIN_KEY` – klucz administratora, używany przy API zarządczym `/api/servers` i `/api/metrics`. Musi być inny niż klucz klienta.
+
+Skopiuj plik `.env.example` do `.env` i wpisz w nim własne, losowe wartości (plik `.env` nie trafia do repozytorium). Losowy klucz można wygenerować poleceniem:
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
 Aby zbudować i uruchomić całe środowisko (brama + 2 mockowe serwery) w wyizolowanych kontenerach, użyj polecenia:
 ```bash
 docker compose up --build
 ```
 Brama będzie nasłuchiwać na maszynie hosta pod adresem: `http://localhost:8000/sse`
 
-Pamiętaj o uwierzytelnieniu zapytań! W domyślnej konfiguracji wymagane jest przekazanie nagłówka: `Authorization: Bearer dev-secret-key`.
+Każde zapytanie wymaga nagłówka `Authorization: Bearer <klucz>`: klienci MCP używają `GATEWAY_API_KEY`, a API zarządcze `GATEWAY_ADMIN_KEY`.
 
 ## Zarejestrowane Narzędzia (Mock Servers)
 Obecnie w dockerowej konfiguracji (`config-docker.yaml`) wpięte są dwa proste serwery mockowe obrazujące ideę działania:
@@ -33,6 +42,7 @@ Aby uruchomić testy integracyjne i routingu z użyciem asynchronicznego klienta
 ```bash
 pytest -v
 ```
+Testy same ustawiają testowe klucze (`tests/conftest.py`), więc nie potrzebują pliku `.env`.
 
 ## Analiza Wydajności i Benchmarki
 
@@ -40,7 +50,7 @@ Projekt zawiera skrypty mierzące narzut opóźnień (latency), które posłuży
 ```bash
 python benchmarks/load_test.py
 ```
-Skrypt generuje plik `results.json`.
+Skrypt wymaga zmiennej `GATEWAY_API_KEY` z tym samym kluczem klienta, którego używa brama. Skrypt generuje plik `results.json`.
 Aby sporządzić wykres (do np. pracy dyplomowej) z użyciem matplotlib, wpisz:
 ```bash
 python benchmarks/generate_plots.py

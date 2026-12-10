@@ -11,7 +11,9 @@ import traceback
 # Symuluje równoległe żądania od agentów AI i zapisuje wyniki do benchmarks/results.json.
 
 GATEWAY_URL = os.environ.get("GATEWAY_URL", "http://127.0.0.1:8000/sse")
-API_KEY = os.environ.get("GATEWAY_API_KEY", "dev-secret-key")
+API_KEY = os.environ.get("GATEWAY_API_KEY", "")
+if not API_KEY:
+    raise SystemExit("Ustaw zmienną GATEWAY_API_KEY (ten sam klucz klienta, którego używa brama).")
 NUM_REQUESTS = int(os.environ.get("NUM_REQUESTS", 50))
 CONCURRENCY = int(os.environ.get("CONCURRENCY", 10))
 
