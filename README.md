@@ -144,15 +144,17 @@ pytest -v
 ```
 Testy same ustawiają testowe klucze (`tests/conftest.py`), więc nie potrzebują pliku `.env`.
 
-## Analiza Wydajności i Benchmarki
+## Pomiar narzutu bramy
 
-Projekt zawiera skrypty mierzące narzut opóźnień (latency), które posłużyły do analizy badawczej. Aby wykonać load test (przy włączonych kontenerach):
+Skrypt `benchmarks/overhead.py` mierzy, ile czasu dokłada brama do wywołania narzędzia. Sam uruchamia serwer matematyczny (w trybach SSE i Streamable HTTP) oraz bramę na wolnych portach, więc nie wymaga Dockera ani pliku `.env`. Dla każdego transportu mierzy to samo wywołanie `calculate("2 + 2")` dwiema ścieżkami:
+- **bezpośrednio:** klient → serwer,
+- **przez bramę:** klient → (SSE) → brama → (transport) → serwer.
+
+Narzut bramy to różnica opóźnień obu ścieżek. Każda ścieżka jest mierzona w dwóch scenariuszach: jeden klient wywołujący narzędzie kolejno (czyste opóźnienie) oraz kilku klientów jednocześnie (opóźnienie i przepustowość pod obciążeniem). Wywołania zakończone błędem nie są wliczane do opóźnień i są raportowane osobno.
+
 ```bash
-python benchmarks/load_test.py
+python benchmarks/overhead.py --label przed_pula   # pomiar, wynik w benchmarks/results/overhead_przed_pula.json
+python benchmarks/plot_overhead.py                 # wykresy PNG (300 DPI) dla wszystkich wyników
 ```
-Skrypt wymaga zmiennej `GATEWAY_API_KEY` z tym samym kluczem klienta, którego używa brama. Skrypt generuje plik `results.json`.
-Aby sporządzić wykres (do np. pracy dyplomowej) z użyciem matplotlib, wpisz:
-```bash
-python benchmarks/generate_plots.py
-```
-Plik zostanie zapisany jako `benchmarks/latency_chart.png`.
+
+Parametry: `--calls` (liczba mierzonych wywołań, domyślnie 200), `--warmup` (wywołania rozgrzewające, domyślnie 10), `--concurrency` (liczba klientów w scenariuszu współbieżnym, domyślnie 10), `--transports` (podzbiór transportów).
