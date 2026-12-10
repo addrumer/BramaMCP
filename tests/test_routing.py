@@ -6,7 +6,7 @@ from mcp.types import Tool, CallToolRequestParams, CallToolResult, ListToolsResu
 from gateway.router import list_tools_handler, call_tool_handler, get_server_tools
 from gateway.registry import registry
 from gateway.config import ServerConfig
-from tests.conftest import ASSISTANT, WEATHER_BOT, context_for
+from tests.conftest import ASSISTANT, WEATHER_BOT, DirectSessions, context_for
 
 WEATHER_CONFIG = ServerConfig(transport="sse", url="http://mock-weather/sse")
 MATH_CONFIG = ServerConfig(transport="streamable_http", url="http://mock-math/mcp")
@@ -21,7 +21,7 @@ def setup_registry():
     registry.remove_server("math")
 
 def fake_open_session(session, opened_with: list | None = None):
-    """Zastępuje gateway.router.open_session - zwraca podaną sesję zamiast łączyć się z serwerem.
+    """Atrapa otwierania sesji - zwraca podaną sesję zamiast łączyć się z serwerem.
 
     Jeśli podano listę `opened_with`, zapisuje do niej konfiguracje, z którymi otwierano sesje.
     """
@@ -68,7 +68,7 @@ async def test_tools_call_routing():
             return CallToolResult(content=[TextContent(type="text", text="4")])
 
     opened_with = []
-    with patch("gateway.router.open_session", fake_open_session(MockSession(), opened_with)):
+    with patch("gateway.router.session_pool", DirectSessions(fake_open_session(MockSession(), opened_with))):
         result = await call_tool_handler(context_for(ASSISTANT), CallToolRequestParams(
             name="math__calculate",
             arguments={"expression": "2 + 2"}
@@ -102,7 +102,7 @@ async def test_tools_call_hides_backend_error_details():
         raise ConnectionError("connection refused: http://mock-math")
         yield  # nieosiągalne - wymagane, by funkcja była generatorem
 
-    with patch("gateway.router.open_session", failing_open_session):
+    with patch("gateway.router.session_pool", DirectSessions(failing_open_session)):
         result = await call_tool_handler(context_for(ASSISTANT), CallToolRequestParams(name="math__calculate", arguments={}))
 
     assert result.is_error
@@ -123,7 +123,7 @@ async def test_get_server_tools_adds_prefix_and_keeps_fields():
         async def list_tools(self):
             return ListToolsResult(tools=[backend_tool])
 
-    with patch("gateway.router.open_session", fake_open_session(MockSession())):
+    with patch("gateway.router.session_pool", DirectSessions(fake_open_session(MockSession()))):
         tools = await get_server_tools("math", MATH_CONFIG)
 
     assert len(tools) == 1
@@ -140,7 +140,7 @@ async def test_get_server_tools_isolates_backend_failure():
         raise ConnectionError("backend down")
         yield
 
-    with patch("gateway.router.open_session", failing_open_session):
+    with patch("gateway.router.session_pool", DirectSessions(failing_open_session)):
         tools = await get_server_tools("math", MATH_CONFIG)
 
     assert tools == []
@@ -174,7 +174,7 @@ async def test_tools_list_without_client_is_empty():
 async def test_tools_call_denied_without_permission():
     """Wywołanie narzędzia spoza uprawnień jest blokowane, zanim brama połączy się z serwerem."""
     opened_with = []
-    with patch("gateway.router.open_session", fake_open_session(object(), opened_with)):
+    with patch("gateway.router.session_pool", DirectSessions(fake_open_session(object(), opened_with))):
         result = await call_tool_handler(context_for(WEATHER_BOT), CallToolRequestParams(
             name="math__calculate", arguments={"expression": "2 + 2"}
         ))
@@ -199,7 +199,7 @@ async def test_tools_call_allowed_with_permission():
         async def call_tool(self, name, arguments):
             return CallToolResult(content=[TextContent(type="text", text="Słonecznie")])
 
-    with patch("gateway.router.open_session", fake_open_session(MockSession())):
+    with patch("gateway.router.session_pool", DirectSessions(fake_open_session(MockSession()))):
         result = await call_tool_handler(context_for(WEATHER_BOT), CallToolRequestParams(
             name="weather__get_weather", arguments={"city": "Kraków"}
         ))

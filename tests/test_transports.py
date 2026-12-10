@@ -4,12 +4,16 @@ import sys
 import time
 from pathlib import Path
 
+from unittest.mock import patch
+
 import pytest
+import pytest_asyncio
 from mcp.types import CallToolRequestParams
 
 from gateway.config import ServerConfig
 from gateway.registry import registry
 from gateway.router import call_tool_handler, get_server_tools
+from gateway.session_pool import IDLE_CHECK_AFTER, SessionPool
 from tests.conftest import ASSISTANT, context_for
 
 # Testy integracyjne warstwy transportowej: prawdziwy serwer MCP (mock_servers/math_server)
@@ -36,6 +40,41 @@ def wait_for_port(port: int, timeout: float = 15.0):
         except OSError:
             time.sleep(0.1)
     raise RuntimeError(f"Serwer na porcie {port} nie wystartował w {timeout} s")
+
+
+def start_math_server(transport: str, port: int) -> subprocess.Popen:
+    process = subprocess.Popen(
+        [sys.executable, *MATH_SERVER_ARGS, "--transport", transport, "--port", str(port)],
+        cwd=REPO_ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    wait_for_port(port)
+    return process
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def pool():
+    """Osobna pula sesji na każdy test - sesje zamykane w pętli zdarzeń, w której je otwarto."""
+    clock = FakeClock()
+    pool = SessionPool(clock=clock)
+    pool.clock = clock
+    with patch("gateway.router.session_pool", pool):
+        yield pool
+    await pool.close()
+
+
+async def calculate(expression: str) -> str:
+    result = await call_tool_handler(
+        context_for(ASSISTANT), CallToolRequestParams(name="math__calculate", arguments={"expression": expression})
+    )
+    return result.content[0].text
 
 
 @pytest.fixture(scope="module")
@@ -108,3 +147,47 @@ async def test_unreachable_server_is_skipped():
     """Niedostępny serwer (zamknięty port) daje pustą listę narzędzi zamiast błędu bramy."""
     config = ServerConfig(transport="streamable_http", url=f"http://127.0.0.1:{free_port()}/mcp")
     assert await get_server_tools("down", config) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", TRANSPORTS)
+async def test_session_reused_over_transport(server_configs, transport, pool):
+    """Kolejne wywołania przez bramę korzystają z jednej sesji z serwerem (dla stdio: z jednego procesu)."""
+    registry.add_server("math", server_configs[transport])
+    try:
+        assert await calculate("1 + 1") == "2"
+        first_session = pool._sessions["math"]
+        assert await calculate("2 + 2") == "4"
+        assert await calculate("3 + 3") == "6"
+    finally:
+        registry.remove_server("math")
+    assert pool._sessions["math"] is first_session
+
+
+@pytest.mark.asyncio
+async def test_recovers_after_server_restart(pool):
+    """Restart serwera: zerwana sesja jest wykrywana, a brama łączy się z nowym procesem serwera."""
+    port = free_port()
+    registry.add_server("math", ServerConfig(transport="streamable_http", url=f"http://127.0.0.1:{port}/mcp"))
+    server = start_math_server("streamable-http", port)
+    try:
+        assert await calculate("1 + 1") == "2"
+
+        # Restart w czasie bezczynności: ping przed użyciem wykrywa martwą sesję - wywołanie się udaje
+        server.terminate()
+        server.wait(timeout=10)
+        server = start_math_server("streamable-http", port)
+        pool.clock.now += IDLE_CHECK_AFTER + 1
+        assert await calculate("2 + 2") == "4"
+
+        # Restart w trakcie aktywnego używania: jedno wywołanie kończy się błędem (bez ponawiania,
+        # bo nie wiadomo, czy narzędzie zostało wykonane), następne łączy się już z nowym serwerem
+        server.terminate()
+        server.wait(timeout=10)
+        server = start_math_server("streamable-http", port)
+        assert (await calculate("3 + 3")).startswith("Gateway Error")
+        assert await calculate("4 + 4") == "8"
+    finally:
+        registry.remove_server("math")
+        server.terminate()
+        server.wait(timeout=10)

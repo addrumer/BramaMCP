@@ -24,3 +24,17 @@ WEATHER_BOT = Client(name="weather_bot", key=TEST_WEATHER_BOT_KEY, allowed_tools
 def context_for(client):
     """Kontekst żądania MCP, jaki dostaje handler, gdy middleware uwierzytelnił danego klienta."""
     return SimpleNamespace(request=SimpleNamespace(scope={CLIENT_SCOPE_KEY: client}))
+
+
+class DirectSessions:
+    """Atrapa puli sesji do testów routingu: każde żądanie dostaje sesję z podanej funkcji.
+
+    Zastępuje gateway.router.session_pool, gdy test sprawdza logikę routera, a nie samą pulę
+    (sesje nie są utrzymywane między wywołaniami). Pulę testuje tests/test_session_pool.py.
+    """
+
+    def __init__(self, opener):
+        self.opener = opener
+
+    def session(self, server_name, config):
+        return self.opener(config)

@@ -11,7 +11,7 @@ from gateway.rate_limit import RateLimiter
 from gateway.registry import registry
 from gateway.router import RATE_LIMITED, call_tool_handler, list_tools_handler
 from gateway.security import Client, load_access_control
-from tests.conftest import context_for
+from tests.conftest import DirectSessions, context_for
 
 
 class FakeClock:
@@ -122,7 +122,7 @@ async def fake_open_session(config):
 def gateway(limiter):
     """Router bramy z podmienionym limiterem (sterowanym zegarem) i serwerem bez prawdziwych połączeń."""
     registry.add_server("math", ServerConfig(transport="streamable_http", url="http://mock/mcp"))
-    with patch("gateway.router.rate_limiter", limiter), patch("gateway.router.open_session", fake_open_session):
+    with patch("gateway.router.rate_limiter", limiter), patch("gateway.router.session_pool", DirectSessions(fake_open_session)):
         yield
     registry.remove_server("math")
 
