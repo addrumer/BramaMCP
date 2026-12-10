@@ -10,6 +10,7 @@ from mcp.types import CallToolRequestParams
 from gateway.config import ServerConfig
 from gateway.registry import registry
 from gateway.router import call_tool_handler, get_server_tools
+from tests.conftest import ASSISTANT, context_for
 
 # Testy integracyjne warstwy transportowej: prawdziwy serwer MCP (mock_servers/math_server)
 # uruchamiany w każdym z trzech wariantów transportu, bez mockowania połączeń.
@@ -93,7 +94,7 @@ async def test_call_tool_over_transport(server_configs, transport):
     registry.add_server("math", server_configs[transport])
     try:
         result = await call_tool_handler(
-            None, CallToolRequestParams(name="math__calculate", arguments={"expression": "6 * 7"})
+            context_for(ASSISTANT), CallToolRequestParams(name="math__calculate", arguments={"expression": "6 * 7"})
         )
     finally:
         registry.remove_server("math")

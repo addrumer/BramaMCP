@@ -12,6 +12,7 @@ from mcp.types import (
 )
 from gateway.config import ServerConfig
 from gateway.registry import registry
+from gateway.security import client_from_context
 from gateway.transports import open_session
 from gateway.metrics import metrics_registry
 
@@ -47,7 +48,15 @@ async def get_server_tools(server_name: str, config: ServerConfig) -> list[Tool]
         return []
 
 async def list_tools_handler(context, params: PaginatedRequestParams | dict | None) -> ListToolsResult:
-    """Handler obsługujący zapytanie tools/list od klienta MCP. Odpytuje równolegle wszystkie serwery."""
+    """Handler obsługujący zapytanie tools/list od klienta MCP. Odpytuje równolegle wszystkie serwery.
+
+    Klient dostaje wyłącznie narzędzia, do których ma uprawnienia - pozostałych w ogóle nie widzi.
+    """
+    client = client_from_context(context)
+    if client is None:
+        # Brak uwierzytelnionego klienta = brak dostępu (zasada "domyślnie odmawiaj")
+        return ListToolsResult(tools=[])
+
     servers = registry.get_all_servers()
     
     # Odpytujemy wszystkie zarejestrowane serwery asynchronicznie i równolegle
@@ -59,8 +68,10 @@ async def list_tools_handler(context, params: PaginatedRequestParams | dict | No
     
     all_tools = []
     for tools in results:
-        all_tools.extend(tools)
-        
+        # Filtrowanie wg uprawnień klienta (Least Privilege): asystent nie widzi narzędzi,
+        # których nie może użyć - zmniejsza to też liczbę narzędzi w kontekście modelu AI
+        all_tools.extend(tool for tool in tools if client.can_use(tool.name))
+
     return ListToolsResult(tools=all_tools)
 
 async def call_tool_handler(context, params: CallToolRequestParams) -> CallToolResult:
@@ -73,6 +84,16 @@ async def call_tool_handler(context, params: CallToolRequestParams) -> CallToolR
     try:
         name = params.name
         arguments = params.arguments or {}
+
+        # Kontrola dostępu przed jakimkolwiek routingiem: klient bez uprawnień nie może
+        # nawet sprawdzić, czy dany serwer istnieje. Filtrowanie listy narzędzi nie wystarcza,
+        # bo klient może wywołać narzędzie po nazwie bez wcześniejszego tools/list.
+        client = client_from_context(context)
+        if client is None:
+            raise ToolRoutingError("Unauthorized")
+        if not client.can_use(name):
+            raise ToolRoutingError(f"Access denied to tool: {name}")
+
         if "__" not in name:
             raise ToolRoutingError(f"Invalid tool name format (missing prefix): {name}")
 

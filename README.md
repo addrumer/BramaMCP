@@ -10,11 +10,11 @@ Projekt zrealizowany w ramach części praktycznej Pracy Inżynierskiej.
 
 ## Uruchomienie Środowiska (Docker)
 
-Brama wymaga dwóch kluczy dostępowych i bez nich nie wystartuje:
-- `GATEWAY_API_KEY` – klucz klientów MCP (asystentów AI), używany przy połączeniach `/sse` i `/messages`,
-- `GATEWAY_ADMIN_KEY` – klucz administratora, używany przy API zarządczym `/api/servers` i `/api/metrics`. Musi być inny niż klucz klienta.
+Brama wymaga kluczy dostępowych i bez nich nie wystartuje:
+- `GATEWAY_ADMIN_KEY` – klucz administratora, używany przy API zarządczym `/api/servers` i `/api/metrics`,
+- klucz każdego klienta MCP (asystenta AI) zdefiniowanego w sekcji `clients` pliku konfiguracyjnego – w konfiguracji demonstracyjnej `GATEWAY_API_KEY` i `GATEWAY_WEATHER_BOT_KEY`.
 
-Skopiuj plik `.env.example` do `.env` i wpisz w nim własne, losowe wartości (plik `.env` nie trafia do repozytorium). Losowy klucz można wygenerować poleceniem:
+Wszystkie klucze muszą być różne. Skopiuj plik `.env.example` do `.env` i wpisz w nim własne, losowe wartości (plik `.env` nie trafia do repozytorium). Losowy klucz można wygenerować poleceniem:
 ```bash
 python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
@@ -25,7 +25,29 @@ docker compose up --build
 ```
 Brama będzie nasłuchiwać na maszynie hosta pod adresem: `http://localhost:8000/sse`
 
-Każde zapytanie wymaga nagłówka `Authorization: Bearer <klucz>`: klienci MCP używają `GATEWAY_API_KEY`, a API zarządcze `GATEWAY_ADMIN_KEY`.
+Każde zapytanie wymaga nagłówka `Authorization: Bearer <klucz>`: klienci MCP używają własnych kluczy, a API zarządcze `GATEWAY_ADMIN_KEY`.
+
+## Klienci i uprawnienia
+
+Każdy asystent AI łączy się z bramą własnym kluczem i ma własną listę dozwolonych narzędzi (zasada najmniejszych uprawnień). Klientów definiuje sekcja `clients` pliku konfiguracyjnego:
+
+```yaml
+clients:
+  assistant:
+    key_env: GATEWAY_API_KEY          # nazwa zmiennej środowiskowej z kluczem (sam klucz jest w .env)
+    allowed_tools: ["*"]              # dostęp do wszystkich narzędzi
+  weather_bot:
+    key_env: GATEWAY_WEATHER_BOT_KEY
+    allowed_tools: ["weather__*"]     # tylko narzędzia serwera weather
+```
+
+Wzorce w `allowed_tools` działają jak w powłoce (`*` oznacza dowolny ciąg znaków), np. `weather__*` (cały serwer) albo `math__calculate` (jedno narzędzie). Klient bez pasującego wzorca nie ma dostępu do niczego.
+
+Brama egzekwuje uprawnienia w dwóch miejscach:
+- `tools/list` zwraca tylko narzędzia, do których klient ma prawo – pozostałych w ogóle nie widzi,
+- `tools/call` sprawdza uprawnienie ponownie przed połączeniem z serwerem, bo klient może wywołać narzędzie po nazwie bez wcześniejszego listowania. Odmowa daje błąd `Access denied to tool: ...`.
+
+Sesja SSE jest powiązana z klientem, który ją otworzył: inny klient nie może wysyłać do niej wiadomości, nawet znając jej identyfikator.
 
 ## Serwery MCP i transporty
 

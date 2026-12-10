@@ -64,3 +64,29 @@ def test_repository_configs_are_valid(monkeypatch, path):
     config = load_config()
     transports = {server.transport for server in config.servers.values()}
     assert transports == {"sse", "streamable_http", "stdio"}
+
+
+def test_repository_configs_define_least_privilege_clients(monkeypatch):
+    """Konfiguracja demonstracyjna zawiera klienta z pełnym i klienta z ograniczonym dostępem."""
+    for path in ("config.yaml", "config-docker.yaml"):
+        monkeypatch.setenv("GATEWAY_CONFIG_PATH", path)
+        clients = load_config().clients
+        assert clients["assistant"].allowed_tools == ["*"]
+        assert clients["weather_bot"].allowed_tools == ["weather__*"]
+
+
+@pytest.mark.parametrize("clients", [
+    {"bad name": {"key_env": "KEY"}},                                 # niedozwolone znaki w nazwie klienta
+    {"bot": {"key_env": "not a var name"}},                          # niepoprawna nazwa zmiennej
+    {"bot": {"key_env": "KEY", "allowed_tools": [""]}},              # pusty wzorzec
+    {"bot": {"key": "plaintext-secret", "allowed_tools": ["*"]}},    # klucz wpisany wprost zamiast key_env
+])
+def test_invalid_client_configs(clients):
+    with pytest.raises(ValidationError):
+        GatewayConfig(clients=clients)
+
+
+def test_unknown_top_level_section_rejected():
+    """Literówka w nazwie sekcji (np. 'client' zamiast 'clients') jest błędem."""
+    with pytest.raises(ValidationError):
+        GatewayConfig(client={})

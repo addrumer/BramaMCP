@@ -3,24 +3,27 @@ import uvicorn
 from fastapi import FastAPI, APIRouter, Security, Depends, HTTPException
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from starlette.responses import JSONResponse
+from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from mcp.server.auth.provider import AccessToken
 from mcp.server.sse import SseServerTransport
+from pydantic import field_validator
 
 from gateway.router import gateway_server
-from pydantic import field_validator
 from gateway.config import load_config, ServerConfig, validate_server_name
 from gateway.registry import registry
 from gateway.metrics import metrics_registry
-from gateway.security import load_api_keys, keys_match
+from gateway.security import CLIENT_SCOPE_KEY, load_access_control
 
-# Klucze wczytywane przy imporcie modułu - brak konfiguracji zatrzymuje start bramy
-API_KEYS = load_api_keys()
+# Konfiguracja i klucze wczytywane przy imporcie modułu - niepełna konfiguracja
+# (brak klucza, brak klientów, powtórzony klucz) zatrzymuje start bramy
+CONFIG = load_config()
+ACCESS = load_access_control(CONFIG)
 security = HTTPBearer()
 
 # Asynchroniczny context manager cyklu życia aplikacji (standard FastAPI zastępujący on_event)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    config = load_config()
-    registry.load_from_config(config.servers)
+    registry.load_from_config(CONFIG.servers)
     yield
 
 app = FastAPI(
@@ -38,7 +41,7 @@ async def health_check():
 
 def verify_admin_key(credentials: HTTPAuthorizationCredentials = Security(security)):
     """Weryfikacja Bearer tokena administratora dla endpointów zarządczych FastAPI."""
-    if not keys_match(credentials.credentials, API_KEYS.admin_key):
+    if not ACCESS.is_admin(credentials.credentials):
         raise HTTPException(status_code=401, detail="Invalid API Key")
     return credentials.credentials
 
@@ -98,12 +101,20 @@ app.include_router(metrics_router)
 async def auth_middleware(scope, receive, send, app_endpoint):
     headers = dict(scope.get("headers", []))
     auth_header = headers.get(b"authorization", b"").decode("utf-8").strip()
-    
+
     parts = auth_header.split(" ", 1)
-    if len(parts) != 2 or parts[0] != "Bearer" or not keys_match(parts[1], API_KEYS.client_key):
+    client = ACCESS.authenticate_client(parts[1]) if len(parts) == 2 and parts[0] == "Bearer" else None
+    if client is None:
         response = JSONResponse({"detail": "Unauthorized"}, status_code=401)
         await response(scope, receive, send)
         return
+
+    # Dołączamy tożsamość klienta do żądania - handlery MCP (router.py) odczytują ją,
+    # żeby filtrować listę narzędzi i sprawdzać uprawnienia przy każdym wywołaniu.
+    scope[CLIENT_SCOPE_KEY] = client
+    # Ustawienie scope["user"] powoduje, że SDK MCP wiąże sesję SSE z klientem, który ją otworzył:
+    # inny klient nie może wysyłać wiadomości do cudzej sesji, nawet znając jej identyfikator.
+    scope["user"] = AuthenticatedUser(AccessToken(token="", client_id=client.name, scopes=[]))
     await app_endpoint(scope, receive, send)
 
 # Starlette przy app.mount("/sse", ...) ustawia w scope root_path="/sse".

@@ -3,11 +3,10 @@ services:
     build:
       context: .
       dockerfile: gateway/Dockerfile
-    # Klucze czytane z pliku .env obok docker-compose.yml (wzór: .env.example).
-    # Składnia :? zatrzymuje uruchomienie z czytelnym błędem, gdy klucza brakuje.
-    environment:
-      GATEWAY_API_KEY: ${GATEWAY_API_KEY:?Ustaw GATEWAY_API_KEY w pliku .env}
-      GATEWAY_ADMIN_KEY: ${GATEWAY_ADMIN_KEY:?Ustaw GATEWAY_ADMIN_KEY w pliku .env}
+    # Klucze (administratora i wszystkich klientów) czytane z pliku .env obok docker-compose.yml
+    # (wzór: .env.example). Brama sama sprawdza przy starcie, czy każdy wymagany klucz jest ustawiony.
+    env_file:
+      - .env
     ports:
       - "8000:8000"
     networks:

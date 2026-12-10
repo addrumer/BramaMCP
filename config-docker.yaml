@@ -17,3 +17,18 @@ servers:
     transport: stdio
     command: python
     args: ["-m", "mock_servers.math_server.main", "--transport", "stdio"]
+
+# Klienci MCP (asystenci AI) i ich uprawnienia - zasada najmniejszych uprawnień.
+# Klucz każdego klienta jest w zmiennej środowiskowej wskazanej w `key_env` (plik .env),
+# nigdy w tym pliku. `allowed_tools` to wzorce nazw narzędzi ('*' = dowolny ciąg znaków);
+# klient widzi i może wywołać tylko pasujące narzędzia, a bez wzorców nie ma dostępu do niczego.
+clients:
+  # Asystent ogólny - dostęp do wszystkich narzędzi
+  assistant:
+    key_env: GATEWAY_API_KEY
+    allowed_tools: ["*"]
+
+  # Asystent pogodowy - wyłącznie narzędzia serwera weather
+  weather_bot:
+    key_env: GATEWAY_WEATHER_BOT_KEY
+    allowed_tools: ["weather__*"]
