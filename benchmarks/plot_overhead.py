@@ -3,7 +3,8 @@
 Uruchomienie (z katalogu głównego repozytorium):
     python benchmarks/plot_overhead.py                                  # wszystkie wyniki z benchmarks/results/
     python benchmarks/plot_overhead.py wynik1.json ...                  # wskazane pliki
-    python benchmarks/plot_overhead.py --compare przed_pula po_puli --names "bez puli sesji" "z pulą sesji"
+    python benchmarks/plot_overhead.py --compare przed_pula po_puli --names "bez puli sesji" "z pulą sesji" \
+        --title "Narzut bramy MCP przed i po wprowadzeniu puli sesji"
 
 Dla każdego pliku overhead_<label>.json powstaje overhead_<label>.png (300 DPI, do pracy dyplomowej):
 wykres hantlowy z medianą opóźnienia bezpośrednio i przez bramę, połączonymi odcinkiem z podpisem
@@ -109,6 +110,14 @@ def finish_figure(fig, axes, title, footer, output: Path) -> Path:
     return output
 
 
+CLIENT_TRANSPORT_NAMES = {"sse": "SSE", "streamable_http": "Streamable HTTP"}
+
+
+def client_transport(report: dict) -> str:
+    # Starsze wyniki nie zapisywały tego parametru - wtedy klient łączył się z bramą przez SSE
+    return CLIENT_TRANSPORT_NAMES[report["parameters"].get("gateway_transport", "sse")]
+
+
 def environment_line(env: dict) -> str:
     return (f"Python {env['python']}, {env['platform'].split('-')[0]}, "
             f"{env['cpu_count']} rdzeni logicznych, SDK mcp {env['mcp']}.")
@@ -136,7 +145,8 @@ def plot_result(path: Path, report: dict) -> Path:
 
     all_values = [results[t][s][p]["p50_ms"] for t in transports for s in SCENARIOS for p in ("direct", "gateway")]
     style_axes(fig, axes, transports, all_values, params["concurrency"], "Mediana opóźnienia [ms], skala logarytmiczna")
-    footer = (f"Mediana z {params['calls']} wywołań na scenariusz (po {params['warmup']} wywołaniach rozgrzewających).\n"
+    footer = (f"Mediana z {params['calls']} wywołań na scenariusz (po {params['warmup']} wywołaniach rozgrzewających), "
+              f"klient łączy się z bramą przez {client_transport(report)}.\n"
               f"Wszystkie procesy na jednym komputerze (localhost): {environment_line(report['environment'])}")
     return finish_figure(fig, axes, "Opóźnienie wywołania narzędzia MCP: bezpośrednio i przez bramę",
                          footer, path.with_suffix(".png"))
@@ -147,7 +157,7 @@ def overhead_ms(report: dict, transport: str, scenario: str) -> float:
     return max(report["results"][transport][scenario]["overhead"]["p50_ms"], 0.05)
 
 
-def plot_comparison(before: dict, after: dict, names: tuple[str, str], output: Path) -> Path:
+def plot_comparison(before: dict, after: dict, names: tuple[str, str], title: str, output: Path) -> Path:
     """Narzut bramy z dwóch pomiarów (np. przed i po optymalizacji) dla każdego transportu."""
     transports = [t for t in TRANSPORT_NAMES if t in before["results"] and t in after["results"]]
     fig, axes = new_figure()
@@ -174,7 +184,7 @@ def plot_comparison(before: dict, after: dict, names: tuple[str, str], output: P
     footer = ("Narzut = mediana opóźnienia przez bramę − mediana opóźnienia bezpośrednio (ten sam serwer i transport), "
               f"{params['calls']} wywołań na scenariusz.\n"
               f"Oba pomiary na tym samym komputerze (localhost): {environment_line(after['environment'])}")
-    return finish_figure(fig, axes, "Narzut bramy MCP przed i po wprowadzeniu puli sesji", footer, output)
+    return finish_figure(fig, axes, title, footer, output)
 
 
 def comparison_table(before: dict, after: dict, names: tuple[str, str]) -> str:
@@ -206,13 +216,14 @@ def main():
                         help="porównaj dwa pomiary (etykiety albo ścieżki plików)")
     parser.add_argument("--names", nargs=2, metavar=("NAZWA_PRZED", "NAZWA_PO"),
                         help="nazwy pomiarów w legendzie porównania (domyślnie etykiety)")
+    parser.add_argument("--title", default="Narzut bramy MCP: porównanie pomiarów", help="tytuł wykresu porównania")
     args = parser.parse_args()
 
     if args.compare:
         (_, before), (_, after) = (load(x) for x in args.compare)
         names = tuple(args.names) if args.names else (before["label"], after["label"])
         output = RESULTS_DIR / f"porownanie_{before['label']}_vs_{after['label']}.png"
-        print(f"Zapisano {plot_comparison(before, after, names, output)}\n")
+        print(f"Zapisano {plot_comparison(before, after, names, args.title, output)}\n")
         print(comparison_table(before, after, names))
         return
 
