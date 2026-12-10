@@ -108,6 +108,19 @@ curl -X POST http://localhost:8000/api/servers \
 ```
 Serwery stdio można dodać wyłącznie w pliku konfiguracyjnym: przez API oznaczałoby to możliwość uruchamiania dowolnych komend na maszynie bramy. `GET /api/servers` zwraca listę serwerów z ukrytymi wartościami nagłówków i zmiennych środowiskowych.
 
+### Połączenia z serwerami (pula sesji)
+
+Brama utrzymuje jedną trwałą sesję MCP z każdym serwerem i współdzieli ją między wszystkimi wywołaniami i klientami (`gateway/session_pool.py`). Połączenie i inicjalizacja sesji odbywają się raz, przy pierwszym użyciu serwera, a serwer stdio działa jako jeden stały proces potomny bramy. Współdzielenie jest bezpieczne, bo MCP dopasowuje odpowiedzi do żądań po identyfikatorze, a uprawnienia i limity sprawdza brama, zanim wywołanie trafi do sesji.
+
+Obsługa awarii:
+- zerwana sesja (koniec procesu stdio, restart serwera, sesja nieznana serwerowi Streamable HTTP) jest odrzucana, a następne wywołanie otwiera nową,
+- sesja nieużywana dłużej niż 30 s jest przed użyciem sprawdzana pingiem MCP, więc restart serwera w czasie bezczynności nie powoduje błędu,
+- wywołanie przerwane awarią połączenia nie jest ponawiane automatycznie, bo nie wiadomo, czy narzędzie zdążyło się wykonać (semantyka „co najwyżej raz”),
+- zmiana konfiguracji serwera przez `POST /api/servers` otwiera sesję według nowej konfiguracji,
+- przy zatrzymaniu bramy wszystkie sesje są zamykane, a procesy serwerów stdio kończone.
+
+Nawiązanie i zerwanie sesji widać w logu jako zdarzenia `backend_connected` i `backend_disconnected`.
+
 ## Logi i obserwowalność
 
 Brama zapisuje zdarzenia na standardowe wyjście w formacie JSON (jedna linia = jedno zdarzenie), dzięki czemu logi można bezpośrednio wczytać do narzędzi analizy logów i filtrować po polach. W Dockerze podgląd daje `docker compose logs gateway`. Przykład:
@@ -120,6 +133,7 @@ Rejestrowane zdarzenia:
 - `tool_call` – każde wywołanie narzędzia: klient, narzędzie, serwer, wynik (`status`), czas i zamaskowane argumenty. Możliwe statusy to `ok`, `tool_error` (narzędzie zgłosiło błąd), `unauthorized`, `rate_limited`, `denied`, `invalid_name`, `unknown_server`, `timeout` i `error`,
 - `tools_list` – listowanie narzędzi: klient, liczba zwróconych narzędzi, czas,
 - `backend_unavailable` – serwer MCP nie odpowiedział przy listowaniu narzędzi,
+- `backend_connected` / `backend_disconnected` – nawiązanie sesji z serwerem (z czasem połączenia) i jej zerwanie (z przyczyną),
 - `auth_failed` – nieudane uwierzytelnienie (`area`: `mcp` lub `admin`), z adresem IP, ale bez podanego klucza,
 - `server_added` – dodanie serwera przez API administracyjne,
 - `gateway_started` – start bramy z listą serwerów i klientów.
@@ -153,8 +167,26 @@ Skrypt `benchmarks/overhead.py` mierzy, ile czasu dokłada brama do wywołania n
 Narzut bramy to różnica opóźnień obu ścieżek. Każda ścieżka jest mierzona w dwóch scenariuszach: jeden klient wywołujący narzędzie kolejno (czyste opóźnienie) oraz kilku klientów jednocześnie (opóźnienie i przepustowość pod obciążeniem). Wywołania zakończone błędem nie są wliczane do opóźnień i są raportowane osobno.
 
 ```bash
-python benchmarks/overhead.py --label przed_pula   # pomiar, wynik w benchmarks/results/overhead_przed_pula.json
+python benchmarks/overhead.py --label po_puli      # pomiar, wynik w benchmarks/results/overhead_po_puli.json
 python benchmarks/plot_overhead.py                 # wykresy PNG (300 DPI) dla wszystkich wyników
+python benchmarks/plot_overhead.py --compare przed_pula po_puli --names "bez puli sesji" "z pulą sesji"
 ```
+
+Tryb `--compare` rysuje narzut bramy z dwóch pomiarów i wypisuje tabelę z wynikami (Markdown).
+
+### Wyniki: pula sesji
+
+Pomiary bez puli sesji (każde wywołanie otwierało nowe połączenie z serwerem) i z pulą, wykonane bezpośrednio po sobie na tym samym komputerze (200 wywołań na scenariusz, mediana):
+
+| Transport | Scenariusz | Narzut bez puli | Narzut z pulą | Przepustowość bramy bez puli | Przepustowość bramy z pulą |
+|---|---|---|---|---|---|
+| Streamable HTTP | jeden klient | +23 ms | +3,6 ms | – | – |
+| Streamable HTTP | 10 klientów jednocześnie | +192 ms | +17 ms | 45 wywołań/s | 204 wywołań/s |
+| SSE | jeden klient | +19 ms | +3,8 ms | – | – |
+| SSE | 10 klientów jednocześnie | +138 ms | +15 ms | 63 wywołań/s | 276 wywołań/s |
+| stdio | jeden klient | +1702 ms | +3,8 ms | – | – |
+| stdio | 10 klientów jednocześnie | +2375 ms | +22 ms | 4,2 wywołań/s | 382 wywołań/s |
+
+Wykres: `benchmarks/results/porownanie_przed_pula_vs_po_puli.png`, surowe dane: `benchmarks/results/overhead_*.json`. Wartości bezwzględne zależą od obciążenia komputera, dlatego porównywane pomiary należy wykonywać bezpośrednio po sobie.
 
 Parametry: `--calls` (liczba mierzonych wywołań, domyślnie 200), `--warmup` (wywołania rozgrzewające, domyślnie 10), `--concurrency` (liczba klientów w scenariuszu współbieżnym, domyślnie 10), `--transports` (podzbiór transportów).

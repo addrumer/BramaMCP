@@ -17,7 +17,7 @@ from gateway.observability import log_event, mask_payload, new_request_id
 from gateway.rate_limit import rate_limiter
 from gateway.registry import registry
 from gateway.security import client_from_context
-from gateway.transports import open_session
+from gateway.session_pool import session_pool
 
 gateway_server = Server("MCP Gateway")
 
@@ -46,8 +46,8 @@ async def get_server_tools(server_name: str, config: ServerConfig) -> list[Tool]
     try:
         # Twardy timeout 5s - jeśli serwer nie odpowiada, pomijamy go, żeby nie blokować całego żądania
         async with asyncio.timeout(5.0):
-            # open_session sam dobiera transport (sse / streamable_http / stdio) na podstawie konfiguracji
-            async with open_session(config) as session:
+            # Sesja z puli (otwarta wcześniej albo nawiązywana teraz); transport dobierany wg konfiguracji
+            async with session_pool.session(server_name, config) as session:
                 response = await session.list_tools()
 
                 # Prefiksujemy nazwę narzędzia: {serwer}__{nazwa_narzędzia}.
@@ -147,9 +147,9 @@ async def call_tool_handler(context, params: CallToolRequestParams) -> CallToolR
 
         # Twardy limit 10s na realizację narzędzia w backendzie (ochrona przed zawieszeniem)
         async with asyncio.timeout(10.0):
-            # Łączymy się z docelowym backendem (transport wg konfiguracji)
-            # i wywołujemy narzędzie z oryginalną (nieprefiksowaną) nazwą
-            async with open_session(server_config) as session:
+            # Wywołujemy narzędzie z oryginalną (nieprefiksowaną) nazwą przez sesję z puli -
+            # bez ponownego łączenia się z serwerem i inicjalizacji sesji przy każdym wywołaniu
+            async with session_pool.session(server_name, server_config) as session:
                 result = await session.call_tool(tool_name, arguments)
         status = "tool_error" if result.is_error else "ok"
         return result

@@ -15,6 +15,7 @@ from gateway.registry import registry
 from gateway.metrics import metrics_registry
 from gateway.observability import log_event, setup_logging
 from gateway.security import CLIENT_SCOPE_KEY, load_access_control
+from gateway.session_pool import session_pool
 
 # Konfiguracja i klucze wczytywane przy imporcie modułu - niepełna konfiguracja
 # (brak klucza, brak klientów, powtórzony klucz) zatrzymuje start bramy
@@ -33,6 +34,8 @@ async def lifespan(app: FastAPI):
         clients=[client.name for client in ACCESS.clients],
     )
     yield
+    # Zamknięcie trwałych sesji z serwerami MCP (procesy serwerów stdio są kończone)
+    await session_pool.close()
 
 app = FastAPI(
     title="MCP Gateway",

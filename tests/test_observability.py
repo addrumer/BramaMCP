@@ -12,7 +12,7 @@ from gateway.main import app
 from gateway.observability import JsonFormatter, mask_payload
 from gateway.registry import registry
 from gateway.router import call_tool_handler, list_tools_handler
-from tests.conftest import ASSISTANT, WEATHER_BOT, context_for
+from tests.conftest import ASSISTANT, WEATHER_BOT, DirectSessions, context_for
 
 # --- Maskowanie danych wrażliwych ---
 
@@ -95,7 +95,7 @@ async def fake_open_session(config):
 @pytest.fixture
 def math_server():
     registry.add_server("math", ServerConfig(transport="streamable_http", url="http://mock/mcp"))
-    with patch("gateway.router.open_session", fake_open_session):
+    with patch("gateway.router.session_pool", DirectSessions(fake_open_session)):
         yield
     registry.remove_server("math")
 
@@ -144,7 +144,7 @@ async def test_unexpected_error_logged_with_request_id_and_traceback(caplog):
 
     caplog.set_level(logging.INFO, logger="gateway")
     try:
-        with patch("gateway.router.open_session", failing_open_session):
+        with patch("gateway.router.session_pool", DirectSessions(failing_open_session)):
             result = await call_tool_handler(context_for(ASSISTANT), CallToolRequestParams(name="math__calculate", arguments={}))
     finally:
         registry.remove_server("math")
