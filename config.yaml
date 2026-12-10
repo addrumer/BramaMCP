@@ -1,5 +1,21 @@
+# Serwery MCP agregowane przez bramę (uruchomienie lokalne).
+# Nazwa serwera staje się prefiksem jego narzędzi: {serwer}__{narzędzie}.
+# Pole `transport` mówi bramie, jak połączyć się z serwerem - dodanie serwera
+# nie wymaga żadnych zmian w kodzie bramy.
 servers:
+  # Starszy transport HTTP+SSE (wersja protokołu 2024-11-05)
   weather:
+    transport: sse
     url: "http://127.0.0.1:8001/sse"
+
+  # Aktualny transport Streamable HTTP (od wersji protokołu 2025-03-26)
   math:
-    url: "http://127.0.0.1:8002/sse"
+    transport: streamable_http
+    url: "http://127.0.0.1:8002/mcp"
+
+  # stdio: brama sama uruchamia serwer jako proces potomny i rozmawia przez stdin/stdout.
+  # Ten sam serwer matematyczny co wyżej, tylko inny transport i inna nazwa (prefiks).
+  math_local:
+    transport: stdio
+    command: python
+    args: ["-m", "mock_servers.math_server.main", "--transport", "stdio"]

@@ -1,27 +1,44 @@
 import pytest
+from contextlib import asynccontextmanager
 from unittest.mock import patch
-from mcp.types import Tool, CallToolRequestParams, PaginatedRequestParams
-from gateway.router import list_tools_handler, call_tool_handler
+from mcp.types import Tool, CallToolRequestParams, CallToolResult, ListToolsResult, PaginatedRequestParams, TextContent
+from gateway.router import list_tools_handler, call_tool_handler, get_server_tools
 from gateway.registry import registry
 from gateway.config import ServerConfig
+
+WEATHER_CONFIG = ServerConfig(transport="sse", url="http://mock-weather/sse")
+MATH_CONFIG = ServerConfig(transport="streamable_http", url="http://mock-math/mcp")
 
 @pytest.fixture(autouse=True)
 def setup_registry():
     """Przygotowuje rejestr serwerów przed każdym testem."""
-    registry.add_server("weather", ServerConfig(url="http://mock-weather"))
-    registry.add_server("math", ServerConfig(url="http://mock-math"))
+    registry.add_server("weather", WEATHER_CONFIG)
+    registry.add_server("math", MATH_CONFIG)
     yield
     registry.remove_server("weather")
     registry.remove_server("math")
 
+def fake_open_session(session, opened_with: list | None = None):
+    """Zastępuje gateway.router.open_session - zwraca podaną sesję zamiast łączyć się z serwerem.
+
+    Jeśli podano listę `opened_with`, zapisuje do niej konfiguracje, z którymi otwierano sesje.
+    """
+    @asynccontextmanager
+    async def _open_session(config):
+        if opened_with is not None:
+            opened_with.append(config)
+        yield session
+    return _open_session
+
 @pytest.mark.asyncio
 async def test_tools_list_routing():
     """Testuje agregację narzędzi (z prefiksami) z wielu backendów."""
-    
-    async def mock_get_server_tools(server_name: str, url: str):
+    seen_configs = {}
+
+    async def mock_get_server_tools(server_name: str, config: ServerConfig):
+        seen_configs[server_name] = config
         if server_name == "weather":
-            # Symulujemy, że po stronie bramy prefiksy są już dodane przez mockowaną funkcję
-            # (get_server_tools w routerze samo dodaje prefiksy, więc mock musi je zwracać)
+            # get_server_tools w routerze samo dodaje prefiksy, więc mock zwraca je już dodane
             return [Tool(name="weather__get_weather", description="Weather tool", inputSchema={"type": "object", "properties": {}})]
         elif server_name == "math":
             return [Tool(name="math__calculate", description="Math tool", inputSchema={"type": "object", "properties": {}})]
@@ -29,41 +46,36 @@ async def test_tools_list_routing():
 
     with patch("gateway.router.get_server_tools", side_effect=mock_get_server_tools):
         response = await list_tools_handler(None, PaginatedRequestParams())
-        
-        tool_names = [t.name for t in response.tools]
-        assert "weather__get_weather" in tool_names
-        assert "math__calculate" in tool_names
-        assert len(tool_names) == 2
+
+    tool_names = [t.name for t in response.tools]
+    assert "weather__get_weather" in tool_names
+    assert "math__calculate" in tool_names
+    assert len(tool_names) == 2
+    # Każdy serwer jest odpytywany ze swoją pełną konfiguracją (w tym transportem)
+    assert seen_configs == {"weather": WEATHER_CONFIG, "math": MATH_CONFIG}
 
 @pytest.mark.asyncio
 async def test_tools_call_routing():
     """Testuje routing wywołania pojedynczego narzędzia do właściwego backendu."""
-    
-    class MockClientSession:
-        async def __aenter__(self): return self
-        async def __aexit__(self, *args): pass
-        async def initialize(self): pass
+
+    class MockSession:
         async def call_tool(self, name, arguments):
             # Upewniamy się, że prefiks został prawidłowo usunięty przed przekazaniem zapytania
             assert name == "calculate"
             assert arguments == {"expression": "2 + 2"}
-            from mcp.types import CallToolResult, TextContent
             return CallToolResult(content=[TextContent(type="text", text="4")])
 
-    class MockSseClient:
-        async def __aenter__(self): return (None, None)
-        async def __aexit__(self, *args): pass
-
-    with patch("gateway.router.sse_client", return_value=MockSseClient()), \
-         patch("gateway.router.ClientSession", return_value=MockClientSession()):
-        
+    opened_with = []
+    with patch("gateway.router.open_session", fake_open_session(MockSession(), opened_with)):
         result = await call_tool_handler(None, CallToolRequestParams(
-            name="math__calculate", 
+            name="math__calculate",
             arguments={"expression": "2 + 2"}
         ))
-        
-        assert len(result.content) == 1
-        assert result.content[0].text == "4"
+
+    assert len(result.content) == 1
+    assert result.content[0].text == "4"
+    # Sesja została otwarta z konfiguracją serwera "math" (a nie np. "weather")
+    assert opened_with == [MATH_CONFIG]
 
 @pytest.mark.asyncio
 async def test_tools_call_unknown_server():
@@ -83,12 +95,12 @@ async def test_tools_call_missing_prefix():
 async def test_tools_call_hides_backend_error_details():
     """Szczegóły awarii backendu (np. wewnętrzny adres) nie trafiają do klienta."""
 
-    class FailingSseClient:
-        async def __aenter__(self):
-            raise ConnectionError("connection refused: http://mock-math")
-        async def __aexit__(self, *args): pass
+    @asynccontextmanager
+    async def failing_open_session(config):
+        raise ConnectionError("connection refused: http://mock-math")
+        yield  # nieosiągalne - wymagane, by funkcja była generatorem
 
-    with patch("gateway.router.sse_client", return_value=FailingSseClient()):
+    with patch("gateway.router.open_session", failing_open_session):
         result = await call_tool_handler(None, CallToolRequestParams(name="math__calculate", arguments={}))
 
     assert result.is_error
@@ -98,30 +110,34 @@ async def test_tools_call_hides_backend_error_details():
 @pytest.mark.asyncio
 async def test_get_server_tools_adds_prefix_and_keeps_fields():
     """get_server_tools dodaje prefiks serwera i nie gubi pól narzędzia (opis, schemat)."""
-    from mcp.types import ListToolsResult
-    from gateway.router import get_server_tools
-
     backend_tool = Tool(
         name="calculate",
         description="Math tool",
         inputSchema={"type": "object", "properties": {"expression": {"type": "string"}}},
     )
 
-    class MockClientSession:
-        async def __aenter__(self): return self
-        async def __aexit__(self, *args): pass
-        async def initialize(self): pass
-        async def list_tools(self): return ListToolsResult(tools=[backend_tool])
+    class MockSession:
+        async def list_tools(self):
+            return ListToolsResult(tools=[backend_tool])
 
-    class MockSseClient:
-        async def __aenter__(self): return (None, None)
-        async def __aexit__(self, *args): pass
-
-    with patch("gateway.router.sse_client", return_value=MockSseClient()), \
-         patch("gateway.router.ClientSession", return_value=MockClientSession()):
-        tools = await get_server_tools("math", "http://mock-math")
+    with patch("gateway.router.open_session", fake_open_session(MockSession())):
+        tools = await get_server_tools("math", MATH_CONFIG)
 
     assert len(tools) == 1
     assert tools[0].name == "math__calculate"
     assert tools[0].description == "Math tool"
     assert tools[0].input_schema == backend_tool.input_schema
+
+@pytest.mark.asyncio
+async def test_get_server_tools_isolates_backend_failure():
+    """Awaria jednego backendu daje pustą listę jego narzędzi zamiast wyjątku."""
+
+    @asynccontextmanager
+    async def failing_open_session(config):
+        raise ConnectionError("backend down")
+        yield
+
+    with patch("gateway.router.open_session", failing_open_session):
+        tools = await get_server_tools("math", MATH_CONFIG)
+
+    assert tools == []

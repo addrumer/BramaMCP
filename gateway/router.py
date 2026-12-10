@@ -3,15 +3,16 @@ import time
 import traceback
 from mcp.server.lowlevel.server import Server
 from mcp.types import (
+    Tool,
     TextContent,
     PaginatedRequestParams,
     CallToolRequestParams,
     ListToolsResult,
     CallToolResult,
 )
-from mcp.client.sse import sse_client
-from mcp.client.session import ClientSession
+from gateway.config import ServerConfig
 from gateway.registry import registry
+from gateway.transports import open_session
 from gateway.metrics import metrics_registry
 
 gateway_server = Server("MCP Gateway")
@@ -24,23 +25,22 @@ class ToolRoutingError(Exception):
 
 # Pobiera listę narzędzi z pojedynczego serwera podrzędnego i dodaje prefiks przestrzeni nazw.
 # Dzięki temu unikamy kolizji nazw narzędzi pomiędzy różnymi serwerami backendowymi.
-async def get_server_tools(server_name: str, url: str) -> list[Tool]:
+async def get_server_tools(server_name: str, config: ServerConfig) -> list[Tool]:
     try:
         # Twardy timeout 5s - jeśli serwer nie odpowiada, pomijamy go, żeby nie blokować całego żądania
         async with asyncio.timeout(5.0):
-            async with sse_client(url) as (read_stream, write_stream):
-                async with ClientSession(read_stream, write_stream) as session:
-                    await session.initialize()
-                    response = await session.list_tools()
-                    
-                    # Prefiksujemy nazwę narzędzia: {serwer}__{nazwa_narzędzia}.
-                    # Kopiujemy cały obiekt i zmieniamy tylko nazwę, dzięki czemu zachowane są
-                    # wszystkie pola (opis, schematy wejścia/wyjścia, adnotacje) niezależnie od wersji SDK.
-                    return [t.model_copy(update={"name": f"{server_name}__{t.name}"}) for t in response.tools]
+            # open_session sam dobiera transport (sse / streamable_http / stdio) na podstawie konfiguracji
+            async with open_session(config) as session:
+                response = await session.list_tools()
+
+                # Prefiksujemy nazwę narzędzia: {serwer}__{nazwa_narzędzia}.
+                # Kopiujemy cały obiekt i zmieniamy tylko nazwę, dzięki czemu zachowane są
+                # wszystkie pola (opis, schematy wejścia/wyjścia, adnotacje) niezależnie od wersji SDK.
+                return [t.model_copy(update={"name": f"{server_name}__{t.name}"}) for t in response.tools]
     except TimeoutError:
-        print(f"Warning: Timeout fetching tools from {server_name} at {url}")
+        print(f"Warning: Timeout fetching tools from {server_name} ({config.transport})")
         return []
-    except Exception as e:
+    except Exception:
         # Izolacja awarii: błąd jednego backendu nie przerywa działania bramy
         print(f"Warning: Error fetching tools from {server_name}:")
         traceback.print_exc()
@@ -53,7 +53,7 @@ async def list_tools_handler(context, params: PaginatedRequestParams | dict | No
     # Odpytujemy wszystkie zarejestrowane serwery asynchronicznie i równolegle
     tasks = []
     for name, config in servers.items():
-        tasks.append(get_server_tools(name, config.url))
+        tasks.append(get_server_tools(name, config))
         
     results = await asyncio.gather(*tasks)
     
@@ -85,16 +85,14 @@ async def call_tool_handler(context, params: CallToolRequestParams) -> CallToolR
             
         # Twardy limit 10s na realizację narzędzia w backendzie (ochrona przed zawieszeniem)
         async with asyncio.timeout(10.0):
-            # Łączymy się z docelowym backendem i wywołujemy narzędzie z oryginalną (nieprefiksowaną) nazwą
-            async with sse_client(server_config.url) as (read_stream, write_stream):
-                async with ClientSession(read_stream, write_stream) as session:
-                    await session.initialize()
-                    result = await session.call_tool(tool_name, arguments)
-                    return result
+            # Łączymy się z docelowym backendem (transport wg konfiguracji)
+            # i wywołujemy narzędzie z oryginalną (nieprefiksowaną) nazwą
+            async with open_session(server_config) as session:
+                return await session.call_tool(tool_name, arguments)
     except Exception as e:
         error = True
         # Pełne szczegóły trafiają wyłącznie do logu bramy
-        print(f"Error executing tool:")
+        print("Error executing tool:")
         traceback.print_exc()
         # Klient dostaje tylko bezpieczny komunikat - bez adresów backendów i treści wyjątków
         if isinstance(e, ToolRoutingError):

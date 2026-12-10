@@ -1,5 +1,19 @@
+# Serwery MCP agregowane przez bramę (uruchomienie w Docker Compose).
+# Adresy używają nazw usług z docker-compose.yml (wbudowany DNS sieci Dockera).
 servers:
+  # Starszy transport HTTP+SSE (wersja protokołu 2024-11-05)
   weather:
+    transport: sse
     url: "http://weather-server:8001/sse"
+
+  # Aktualny transport Streamable HTTP (od wersji protokołu 2025-03-26)
   math:
-    url: "http://math-server:8002/sse"
+    transport: streamable_http
+    url: "http://math-server:8002/mcp"
+
+  # stdio: serwer uruchamiany przez bramę jako proces potomny wewnątrz jej kontenera
+  # (kod serwera jest kopiowany do obrazu bramy w gateway/Dockerfile)
+  math_local:
+    transport: stdio
+    command: python
+    args: ["-m", "mock_servers.math_server.main", "--transport", "stdio"]

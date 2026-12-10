@@ -19,7 +19,7 @@ Skopiuj plik `.env.example` do `.env` i wpisz w nim własne, losowe wartości (p
 python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-Aby zbudować i uruchomić całe środowisko (brama + 2 mockowe serwery) w wyizolowanych kontenerach, użyj polecenia:
+Aby zbudować i uruchomić całe środowisko (brama i dwa serwery testowe, każde w osobnym kontenerze; trzeci serwer brama uruchamia sama przez stdio), użyj polecenia:
 ```bash
 docker compose up --build
 ```
@@ -27,12 +27,48 @@ Brama będzie nasłuchiwać na maszynie hosta pod adresem: `http://localhost:800
 
 Każde zapytanie wymaga nagłówka `Authorization: Bearer <klucz>`: klienci MCP używają `GATEWAY_API_KEY`, a API zarządcze `GATEWAY_ADMIN_KEY`.
 
-## Zarejestrowane Narzędzia (Mock Servers)
-Obecnie w dockerowej konfiguracji (`config-docker.yaml`) wpięte są dwa proste serwery mockowe obrazujące ideę działania:
-- **weather** -> narzędzie agregowane przez bramę jako: `weather__get_weather(city: str)`
-- **math** -> narzędzie agregowane przez bramę jako: `math__calculate(expression: str)`
+## Serwery MCP i transporty
 
-Nowe serwery w locie można dodawać wykorzystując zabezpieczony endpoint API: `POST /api/servers`.
+Brama łączy się z serwerami MCP przez trzy warianty transportu. Sposób połączenia z danym serwerem określa wyłącznie wpis w pliku konfiguracyjnym (`config.yaml` lokalnie, `config-docker.yaml` w Dockerze), więc dodanie nowego serwera nie wymaga zmian w kodzie bramy:
+
+```yaml
+servers:
+  weather:                     # nazwa serwera = prefiks jego narzędzi
+    transport: sse             # starszy transport HTTP+SSE
+    url: "http://weather-server:8001/sse"
+  math:
+    transport: streamable_http # aktualny transport Streamable HTTP
+    url: "http://math-server:8002/mcp"
+    headers:                   # opcjonalne nagłówki, np. token do serwera
+      Authorization: "Bearer ..."
+  math_local:
+    transport: stdio           # brama uruchamia serwer jako proces potomny
+    command: python            # "python" = interpreter, którym uruchomiono bramę
+    args: ["-m", "mock_servers.math_server.main", "--transport", "stdio"]
+```
+
+Nazwa serwera może zawierać litery, cyfry, `-` i pojedyncze `_` (podwójne `__` oddziela prefiks od nazwy narzędzia).
+
+W konfiguracji demonstracyjnej brama udostępnia narzędzia:
+- `weather__get_weather(city: str)` – serwer pogodowy przez SSE,
+- `math__calculate(expression: str)` – serwer matematyczny przez Streamable HTTP,
+- `math_local__calculate(expression: str)` – ten sam serwer matematyczny uruchomiony przez stdio.
+
+Serwery testowe można uruchomić ręcznie w dowolnym trybie przełącznikiem `--transport` (`sse`, `streamable-http`, `stdio`), np.:
+```bash
+python -m mock_servers.weather_server.main --port 8001 --transport sse
+python -m mock_servers.math_server.main --port 8002 --transport streamable-http
+```
+
+### Dodawanie serwera w trakcie działania bramy
+
+Administrator może dodać serwer bez restartu bramy przez `POST /api/servers` (klucz `GATEWAY_ADMIN_KEY`), podając konfigurację w formacie JSON:
+```bash
+curl -X POST http://localhost:8000/api/servers \
+  -H "Authorization: Bearer <GATEWAY_ADMIN_KEY>" -H "Content-Type: application/json" \
+  -d '{"name": "remote", "transport": "streamable_http", "url": "http://remote:9000/mcp"}'
+```
+Serwery stdio można dodać wyłącznie w pliku konfiguracyjnym: przez API oznaczałoby to możliwość uruchamiania dowolnych komend na maszynie bramy. `GET /api/servers` zwraca listę serwerów z ukrytymi wartościami nagłówków i zmiennych środowiskowych.
 
 ## Testy Jednostkowe (Pytest)
 
