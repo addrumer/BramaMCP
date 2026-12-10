@@ -1,4 +1,3 @@
-import os
 from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI, APIRouter, Security, Depends, HTTPException
@@ -10,8 +9,10 @@ from gateway.router import gateway_server
 from gateway.config import load_config, ServerConfig
 from gateway.registry import registry
 from gateway.metrics import metrics_registry
+from gateway.security import load_api_keys, keys_match
 
-API_KEY = os.environ.get("GATEWAY_API_KEY", "dev-secret-key")
+# Klucze wczytywane przy imporcie modułu - brak konfiguracji zatrzymuje start bramy
+API_KEYS = load_api_keys()
 security = HTTPBearer()
 
 # Asynchroniczny context manager cyklu życia aplikacji (standard FastAPI zastępujący on_event)
@@ -34,13 +35,13 @@ async def health_check():
     """Podstawowy endpoint healthcheck zwracający status bramy i listę podłączonych serwerów."""
     return {"status": "ok", "service": "MCP Gateway", "servers": list(registry.get_all_servers().keys())}
 
-def verify_api_key_fastapi(credentials: HTTPAuthorizationCredentials = Security(security)):
-    """Weryfikacja Bearer tokena dla standardowych endpointów FastAPI."""
-    if credentials.credentials != API_KEY:
+def verify_admin_key(credentials: HTTPAuthorizationCredentials = Security(security)):
+    """Weryfikacja Bearer tokena administratora dla endpointów zarządczych FastAPI."""
+    if not keys_match(credentials.credentials, API_KEYS.admin_key):
         raise HTTPException(status_code=401, detail="Invalid API Key")
     return credentials.credentials
 
-admin_router = APIRouter(prefix="/api/servers", dependencies=[Depends(verify_api_key_fastapi)])
+admin_router = APIRouter(prefix="/api/servers", dependencies=[Depends(verify_admin_key)])
 
 @admin_router.get("")
 async def get_servers():
@@ -53,7 +54,7 @@ async def add_server(name: str, url: str):
     registry.add_server(name, ServerConfig(url=url))
     return {"message": f"Server {name} added successfully."}
 
-metrics_router = APIRouter(prefix="/api/metrics", dependencies=[Depends(verify_api_key_fastapi)])
+metrics_router = APIRouter(prefix="/api/metrics", dependencies=[Depends(verify_admin_key)])
 
 @metrics_router.get("")
 async def get_metrics():
@@ -72,7 +73,7 @@ async def auth_middleware(scope, receive, send, app_endpoint):
     auth_header = headers.get(b"authorization", b"").decode("utf-8").strip()
     
     parts = auth_header.split(" ", 1)
-    if len(parts) != 2 or parts[0] != "Bearer" or parts[1] != API_KEY:
+    if len(parts) != 2 or parts[0] != "Bearer" or not keys_match(parts[1], API_KEYS.client_key):
         response = JSONResponse({"detail": "Unauthorized"}, status_code=401)
         await response(scope, receive, send)
         return

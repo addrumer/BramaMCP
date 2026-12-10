@@ -5,6 +5,11 @@ services:
     build:
       context: .
       dockerfile: gateway/Dockerfile
+    # Klucze czytane z pliku .env obok docker-compose.yml (wzór: .env.example).
+    # Składnia :? zatrzymuje uruchomienie z czytelnym błędem, gdy klucza brakuje.
+    environment:
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:?Ustaw GATEWAY_API_KEY w pliku .env}
+      GATEWAY_ADMIN_KEY: ${GATEWAY_ADMIN_KEY:?Ustaw GATEWAY_ADMIN_KEY w pliku .env}
     ports:
       - "8000:8000"
     networks:

@@ -2,7 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 from gateway.main import app
 from gateway.registry import registry
-import os
+from tests.conftest import TEST_CLIENT_KEY, TEST_ADMIN_KEY
 
 client = TestClient(app)
 
@@ -26,8 +26,7 @@ def test_admin_unauthorized():
 
 def test_admin_add_server():
     """Weryfikuje dynamiczne dodawanie serwera przez endpoint POST /api/servers."""
-    api_key = os.environ.get("GATEWAY_API_KEY", "dev-secret-key")
-    headers = {"Authorization": f"Bearer {api_key}"}
+    headers = {"Authorization": f"Bearer {TEST_ADMIN_KEY}"}
     
     # Weryfikacja pustego rejestru przed dodaniem serwera
     response = client.get("/api/servers", headers=headers)
@@ -45,3 +44,33 @@ def test_admin_add_server():
     servers = response.json()
     assert "testserver" in servers
     assert servers["testserver"]["url"] == "http://mock"
+
+def test_admin_rejects_client_key():
+    """Klucz klienta MCP (asystenta AI) nie może otwierać API administracyjnego."""
+    response = client.get("/api/servers", headers={"Authorization": f"Bearer {TEST_CLIENT_KEY}"})
+    assert response.status_code == 401
+
+def test_admin_rejects_wrong_key():
+    """Błędny klucz jest odrzucany przez API administracyjne."""
+    response = client.get("/api/servers", headers={"Authorization": "Bearer wrong-key"})
+    assert response.status_code == 401
+
+def test_metrics_requires_admin_key():
+    """Metryki są dostępne wyłącznie dla administratora."""
+    assert client.get("/api/metrics", headers={"Authorization": f"Bearer {TEST_CLIENT_KEY}"}).status_code == 401
+    assert client.get("/api/metrics", headers={"Authorization": f"Bearer {TEST_ADMIN_KEY}"}).status_code == 200
+
+def test_sse_rejects_missing_key():
+    """Połączenie MCP bez nagłówka Authorization jest odrzucane."""
+    response = client.get("/sse")
+    assert response.status_code == 401
+
+def test_sse_rejects_admin_key():
+    """Klucz administratora nie służy do łączenia się jako klient MCP."""
+    response = client.get("/sse", headers={"Authorization": f"Bearer {TEST_ADMIN_KEY}"})
+    assert response.status_code == 401
+
+def test_messages_rejects_wrong_key():
+    """Wysyłanie wiadomości MCP z błędnym kluczem jest odrzucane."""
+    response = client.post("/messages?session_id=abc", headers={"Authorization": "Bearer wrong-key"}, json={})
+    assert response.status_code == 401
