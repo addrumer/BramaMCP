@@ -108,6 +108,32 @@ curl -X POST http://localhost:8000/api/servers \
 ```
 Serwery stdio można dodać wyłącznie w pliku konfiguracyjnym: przez API oznaczałoby to możliwość uruchamiania dowolnych komend na maszynie bramy. `GET /api/servers` zwraca listę serwerów z ukrytymi wartościami nagłówków i zmiennych środowiskowych.
 
+## Logi i obserwowalność
+
+Brama zapisuje zdarzenia na standardowe wyjście w formacie JSON (jedna linia = jedno zdarzenie), dzięki czemu logi można bezpośrednio wczytać do narzędzi analizy logów i filtrować po polach. W Dockerze podgląd daje `docker compose logs gateway`. Przykład:
+
+```json
+{"ts": "2026-12-10T16:26:18.328+00:00", "level": "INFO", "event": "tool_call", "request_id": "e2a3129d8617", "client": "assistant", "tool": "weather__get_weather", "server": "weather", "status": "ok", "latency_ms": 10.24, "arguments": {"city": "Kraków", "api_key": "***", "note": "kontakt: <email>"}, "error": null}
+```
+
+Rejestrowane zdarzenia:
+- `tool_call` – każde wywołanie narzędzia: klient, narzędzie, serwer, wynik (`status`), czas i zamaskowane argumenty. Możliwe statusy to `ok`, `tool_error` (narzędzie zgłosiło błąd), `unauthorized`, `rate_limited`, `denied`, `invalid_name`, `unknown_server`, `timeout` i `error`,
+- `tools_list` – listowanie narzędzi: klient, liczba zwróconych narzędzi, czas,
+- `backend_unavailable` – serwer MCP nie odpowiedział przy listowaniu narzędzi,
+- `auth_failed` – nieudane uwierzytelnienie (`area`: `mcp` lub `admin`), z adresem IP, ale bez podanego klucza,
+- `server_added` – dodanie serwera przez API administracyjne,
+- `gateway_started` – start bramy z listą serwerów i klientów.
+
+Ochrona prywatności w logach:
+- wartości pól o wrażliwych nazwach (np. `password`, `api_key`, `token`, `authorization`, `session_id`) są zastępowane przez `***`,
+- tokeny (`Bearer ...`, JWT) i adresy e-mail są wycinane także z innych pól,
+- teksty dłuższe niż 200 znaków są obcinane,
+- treść wyników narzędzi i klucze dostępowe nie są zapisywane w ogóle.
+
+Przy nieoczekiwanym błędzie klient dostaje ogólny komunikat z identyfikatorem żądania, np. `Gateway Error: tool call failed (request_id=9ea68fca0ff0)`, a pełne szczegóły ze śladem stosu są w logu pod tym samym `request_id`.
+
+Poziom szczegółowości logów ustawia zmienna `GATEWAY_LOG_LEVEL` (domyślnie `INFO`; `WARNING` zostawia tylko odmowy i błędy).
+
 ## Testy Jednostkowe (Pytest)
 
 Aby uruchomić testy integracyjne i routingu z użyciem asynchronicznego klienta TestClient:

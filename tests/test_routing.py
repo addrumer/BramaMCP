@@ -1,3 +1,4 @@
+import re
 import pytest
 from contextlib import asynccontextmanager
 from unittest.mock import patch
@@ -105,7 +106,8 @@ async def test_tools_call_hides_backend_error_details():
         result = await call_tool_handler(context_for(ASSISTANT), CallToolRequestParams(name="math__calculate", arguments={}))
 
     assert result.is_error
-    assert result.content[0].text == "Gateway Error: tool call failed"
+    # Klient dostaje ogólny komunikat z identyfikatorem żądania (do odszukania szczegółów w logu)
+    assert re.fullmatch(r"Gateway Error: tool call failed \(request_id=[0-9a-f]{12}\)", result.content[0].text)
     assert "mock-math" not in result.content[0].text
 
 @pytest.mark.asyncio

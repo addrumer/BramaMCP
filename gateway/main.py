@@ -1,6 +1,7 @@
+import logging
 from contextlib import asynccontextmanager
 import uvicorn
-from fastapi import FastAPI, APIRouter, Security, Depends, HTTPException
+from fastapi import FastAPI, APIRouter, Security, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from starlette.responses import JSONResponse
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
@@ -12,6 +13,7 @@ from gateway.router import gateway_server
 from gateway.config import load_config, ServerConfig, validate_server_name
 from gateway.registry import registry
 from gateway.metrics import metrics_registry
+from gateway.observability import log_event, setup_logging
 from gateway.security import CLIENT_SCOPE_KEY, load_access_control
 
 # Konfiguracja i klucze wczytywane przy imporcie modułu - niepełna konfiguracja
@@ -23,7 +25,13 @@ security = HTTPBearer()
 # Asynchroniczny context manager cyklu życia aplikacji (standard FastAPI zastępujący on_event)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    setup_logging()
     registry.load_from_config(CONFIG.servers)
+    log_event(
+        logging.INFO, "gateway_started",
+        servers={name: server.transport for name, server in CONFIG.servers.items()},
+        clients=[client.name for client in ACCESS.clients],
+    )
     yield
 
 app = FastAPI(
@@ -39,9 +47,17 @@ async def health_check():
     """Podstawowy endpoint healthcheck zwracający status bramy i listę podłączonych serwerów."""
     return {"status": "ok", "service": "MCP Gateway", "servers": list(registry.get_all_servers().keys())}
 
-def verify_admin_key(credentials: HTTPAuthorizationCredentials = Security(security)):
+def client_address(scope) -> str | None:
+    """Adres IP, z którego przyszło żądanie (do logów bezpieczeństwa)."""
+    client = scope.get("client")
+    return client[0] if client else None
+
+def verify_admin_key(request: Request, credentials: HTTPAuthorizationCredentials = Security(security)):
     """Weryfikacja Bearer tokena administratora dla endpointów zarządczych FastAPI."""
     if not ACCESS.is_admin(credentials.credentials):
+        # Sam podany klucz nigdy nie trafia do logu
+        log_event(logging.WARNING, "auth_failed", area="admin", path=request.url.path,
+                  remote=client_address(request.scope))
         raise HTTPException(status_code=401, detail="Invalid API Key")
     return credentials.credentials
 
@@ -81,7 +97,11 @@ async def add_server(registration: ServerRegistration):
             detail="Serwery stdio można dodać wyłącznie w pliku konfiguracyjnym bramy.",
         )
     config = ServerConfig(**registration.model_dump(exclude={"name"}))
+    replaced = registry.get_server(registration.name) is not None
     registry.add_server(registration.name, config)
+    # Zmiana konfiguracji w trakcie działania - wpis audytowy (bez nagłówków i zmiennych środowiskowych)
+    log_event(logging.INFO, "server_added", server=registration.name, transport=config.transport,
+              url=config.url, replaced=replaced)
     return {"message": f"Server {registration.name} added successfully."}
 
 metrics_router = APIRouter(prefix="/api/metrics", dependencies=[Depends(verify_admin_key)])
@@ -105,6 +125,9 @@ async def auth_middleware(scope, receive, send, app_endpoint):
     parts = auth_header.split(" ", 1)
     client = ACCESS.authenticate_client(parts[1]) if len(parts) == 2 and parts[0] == "Bearer" else None
     if client is None:
+        # Sam podany klucz nigdy nie trafia do logu
+        log_event(logging.WARNING, "auth_failed", area="mcp", path=scope.get("path"),
+                  remote=client_address(scope))
         response = JSONResponse({"detail": "Unauthorized"}, status_code=401)
         await response(scope, receive, send)
         return
