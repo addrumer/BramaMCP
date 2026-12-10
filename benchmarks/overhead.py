@@ -6,7 +6,7 @@ Skrypt sam uruchamia całe środowisko testowe (bez Dockera):
 
 Dla każdego transportu to samo wywołanie narzędzia `calculate` jest mierzone dwukrotnie:
   - bezpośrednio:  klient --(transport)--> serwer
-  - przez bramę:   klient --SSE--> brama --(transport)--> serwer
+  - przez bramę:   klient --(SSE albo Streamable HTTP, opcja --gateway-transport)--> brama --(transport)--> serwer
 Narzut bramy = różnica opóźnień obu ścieżek.
 
 Mierzone są dwa scenariusze:
@@ -68,7 +68,7 @@ def wait_for_port(port: int, timeout: float = 30.0):
 
 
 @contextmanager
-def environment():
+def environment(gateway_transport: str):
     """Uruchamia serwery i bramę; zwraca konfiguracje połączeń dla obu ścieżek pomiaru."""
     sse_port, http_port, gateway_port = free_port(), free_port(), free_port()
     client_key = secrets.token_urlsafe(32)
@@ -109,8 +109,9 @@ def environment():
             ))
             wait_for_port(port)
 
+        gateway_path = "/sse" if gateway_transport == "sse" else "/mcp"
         gateway = ServerConfig(
-            transport="sse", url=f"http://127.0.0.1:{gateway_port}/sse",
+            transport=gateway_transport, url=f"http://127.0.0.1:{gateway_port}{gateway_path}",
             headers={"Authorization": f"Bearer {client_key}"},
         )
         yield {
@@ -220,7 +221,7 @@ def overhead(direct: dict, gateway: dict) -> dict:
 
 async def run(args) -> dict:
     results = {}
-    with environment() as targets:
+    with environment(args.gateway_transport) as targets:
         for transport in args.transports:
             results[transport] = {}
             for scenario in ("sequential", "concurrent"):
@@ -247,10 +248,14 @@ def main():
     parser.add_argument("--calls", type=int, default=200, help="liczba mierzonych wywołań na scenariusz")
     parser.add_argument("--warmup", type=int, default=10, help="liczba wywołań rozgrzewających (na klienta)")
     parser.add_argument("--concurrency", type=int, default=10, help="liczba klientów w scenariuszu współbieżnym")
-    parser.add_argument("--transports", nargs="+", choices=TRANSPORTS, default=TRANSPORTS)
+    parser.add_argument("--transports", nargs="+", choices=TRANSPORTS, default=TRANSPORTS,
+                        help="transporty brama -> serwer (domyślnie wszystkie)")
+    parser.add_argument("--gateway-transport", choices=["sse", "streamable_http"], default="sse",
+                        help="transport klient -> brama: SSE (/sse) albo Streamable HTTP (/mcp)")
     args = parser.parse_args()
 
-    print(f"Pomiar narzutu bramy: {args.calls} wywołań, współbieżność {args.concurrency}")
+    print(f"Pomiar narzutu bramy: {args.calls} wywołań, współbieżność {args.concurrency}, "
+          f"klient -> brama: {args.gateway_transport}")
     results = asyncio.run(run(args))
 
     report = {

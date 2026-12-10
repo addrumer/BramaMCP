@@ -7,6 +7,7 @@ from starlette.responses import JSONResponse
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken
 from mcp.server.sse import SseServerTransport
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from pydantic import field_validator
 
 from gateway.router import gateway_server
@@ -23,6 +24,18 @@ CONFIG = load_config()
 ACCESS = load_access_control(CONFIG)
 security = HTTPBearer()
 
+def new_streamable_http_manager() -> StreamableHTTPSessionManager:
+    """Obsługa transportu Streamable HTTP dla klientów bramy (endpoint /mcp).
+
+    Tryb bezstanowy (stateless): brama nie przechowuje sesji klientów - każde żądanie HTTP jest
+    obsługiwane niezależnie i samodzielnie uwierzytelniane kluczem z nagłówka. Dzięki temu dowolna
+    instancja bramy może obsłużyć dowolne żądanie, więc kilka instancji można postawić za zwykłym
+    load balancerem, bez przyklejania klienta do jednej instancji (sticky sessions).
+    Odpowiedzi są zwykłym JSON-em (json_response), bez strumienia SSE - brama odpowiada na każde
+    żądanie jednym komunikatem, więc strumieniowanie nie jest potrzebne.
+    """
+    return StreamableHTTPSessionManager(app=gateway_server, stateless=True, json_response=True)
+
 # Asynchroniczny context manager cyklu życia aplikacji (standard FastAPI zastępujący on_event)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -33,9 +46,16 @@ async def lifespan(app: FastAPI):
         servers={name: server.transport for name, server in CONFIG.servers.items()},
         clients=[client.name for client in ACCESS.clients],
     )
-    yield
-    # Zamknięcie trwałych sesji z serwerami MCP (procesy serwerów stdio są kończone)
-    await session_pool.close()
+    # Menedżer Streamable HTTP można uruchomić tylko raz, więc przy każdym starcie aplikacji tworzymy nowy
+    streamable_http = new_streamable_http_manager()
+    try:
+        async with streamable_http.run():
+            app.state.streamable_http = streamable_http
+            yield
+    finally:
+        app.state.streamable_http = None
+        # Zamknięcie trwałych sesji z serwerami MCP (procesy serwerów stdio są kończone)
+        await session_pool.close()
 
 app = FastAPI(
     title="MCP Gateway",
@@ -117,8 +137,8 @@ async def get_metrics():
 app.include_router(admin_router)
 app.include_router(metrics_router)
 
-# Middleware autoryzacyjny dla surowych aplikacji ASGI (/sse i /messages).
-# Ponieważ te endpointy są montowane bezpośrednio przez app.mount(), nie przechodzą
+# Middleware autoryzacyjny dla surowych aplikacji ASGI (/sse, /messages i /mcp).
+# Ponieważ te endpointy są surowymi aplikacjami ASGI, nie przechodzą
 # przez standardowy pipeline zależności FastAPI (Depends), więc autoryzację tokenem
 # sprawdzamy bezpośrednio na poziomie nagłówków scope ASGI.
 async def auth_middleware(scope, receive, send, app_endpoint):
@@ -166,6 +186,27 @@ async def messages_endpoint(scope, receive, send):
 # Montujemy jako aplikacje ASGI - SseServerTransport wymaga bezpośredniej obsługi strumieni
 app.mount("/sse", sse_endpoint_auth)
 app.mount("/messages", messages_endpoint_auth)
+
+async def streamable_http_endpoint(scope, receive, send):
+    manager = getattr(app.state, "streamable_http", None)
+    if manager is None:
+        # Żądanie przed startem albo po zatrzymaniu aplikacji
+        response = JSONResponse({"detail": "Gateway is not running"}, status_code=503)
+        await response(scope, receive, send)
+        return
+    await manager.handle_request(scope, receive, send)
+
+class StreamableHTTPRoute:
+    """Endpoint /mcp jako surowa aplikacja ASGI z uwierzytelnieniem klienta.
+
+    Obiekt (a nie funkcja) sprawia, że Starlette przekazuje mu żądanie bez opakowywania w Request.
+    Używamy Route zamiast app.mount, bo mount przekierowuje "/mcp" na "/mcp/", a klienci
+    Streamable HTTP nie podążają za przekierowaniami żądań POST.
+    """
+    async def __call__(self, scope, receive, send):
+        await auth_middleware(scope, receive, send, streamable_http_endpoint)
+
+app.add_route("/mcp", StreamableHTTPRoute(), methods=["GET", "POST", "DELETE"])
 
 if __name__ == "__main__":
     uvicorn.run("gateway.main:app", host="0.0.0.0", port=8000, reload=False)

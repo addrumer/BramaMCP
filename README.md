@@ -1,6 +1,6 @@
 # Brama MCP (MCP Gateway)
 
-Ten projekt dostarcza wydajną, wielodostępną bramę (proxy) dla serwerów korzystających z Model Context Protocol (MCP). Brama pozwala na podłączenie wielu różnych serwerów pod jeden główny endpoint (SSE), zapobiega konfliktom w nazewnictwie narzędzi (poprzez prefixy) i centralizuje analizę telemetryczną dla systemów wieloagentowych (AI).
+Ten projekt dostarcza wydajną, wielodostępną bramę (proxy) dla serwerów korzystających z Model Context Protocol (MCP). Brama pozwala na podłączenie wielu różnych serwerów pod jeden główny endpoint (Streamable HTTP albo SSE), zapobiega konfliktom w nazewnictwie narzędzi (poprzez prefixy) i centralizuje analizę telemetryczną dla systemów wieloagentowych (AI).
 
 Projekt zrealizowany w ramach części praktycznej Pracy Inżynierskiej.
 
@@ -23,9 +23,39 @@ Aby zbudować i uruchomić całe środowisko (brama i dwa serwery testowe, każd
 ```bash
 docker compose up --build
 ```
-Brama będzie nasłuchiwać na maszynie hosta pod adresem: `http://localhost:8000/sse`
+Brama będzie nasłuchiwać na maszynie hosta pod adresem `http://localhost:8000/mcp` (Streamable HTTP) oraz `http://localhost:8000/sse` (SSE).
 
 Każde zapytanie wymaga nagłówka `Authorization: Bearer <klucz>`: klienci MCP używają własnych kluczy, a API zarządcze `GATEWAY_ADMIN_KEY`.
+
+## Połączenie klienta z bramą
+
+Brama udostępnia klientom MCP (asystentom AI) dwa transporty z tymi samymi narzędziami, uprawnieniami i limitami:
+
+| Endpoint | Transport | Kiedy używać |
+|---|---|---|
+| `/mcp` | Streamable HTTP (bezstanowy) | domyślnie, aktualny transport protokołu MCP |
+| `/sse` (+ `/messages`) | HTTP+SSE | klienci obsługujący tylko starszy transport |
+
+Endpoint `/mcp` działa w trybie **bezstanowym**: brama nie przechowuje sesji klientów, a każde żądanie HTTP jest samodzielnie uwierzytelniane i obsługiwane niezależnie od poprzednich. Odpowiedzi są zwykłym JSON-em. Dzięki temu kolejne żądania jednego klienta mogą trafiać do różnych instancji bramy, więc kilka instancji można postawić za zwykłym load balancerem, bez przyklejania klienta do instancji (sticky sessions). Przy SSE klient jest związany z jedną instancją przez cały czas trwania połączenia.
+
+Przykład klienta w Pythonie (SDK MCP):
+```python
+import httpx2
+from mcp.client.session import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {klucz}"}) as http:
+    async with streamable_http_client("http://localhost:8000/mcp", http_client=http) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            tools = await session.list_tools()
+```
+
+Przy uruchomieniu kilku instancji bramy trzeba pamiętać, że część stanu jest lokalna dla instancji:
+- limity żądań (token bucket) są liczone osobno w każdej instancji, więc przy N instancjach klient może wykonać do N razy więcej wywołań (wspólny limit wymagałby zewnętrznego magazynu, np. Redis),
+- metryki `/api/metrics` dotyczą jednej instancji,
+- serwer dodany przez `POST /api/servers` trafia tylko do instancji, która obsłużyła żądanie, dlatego przy wielu instancjach źródłem prawdy powinien być plik konfiguracyjny,
+- każda instancja utrzymuje własne sesje z serwerami MCP (pula sesji), co nie wymaga koordynacji między instancjami.
 
 ## Klienci i uprawnienia
 
@@ -47,7 +77,7 @@ Brama egzekwuje uprawnienia w dwóch miejscach:
 - `tools/list` zwraca tylko narzędzia, do których klient ma prawo – pozostałych w ogóle nie widzi,
 - `tools/call` sprawdza uprawnienie ponownie przed połączeniem z serwerem, bo klient może wywołać narzędzie po nazwie bez wcześniejszego listowania. Odmowa daje błąd `Access denied to tool: ...`.
 
-Sesja SSE jest powiązana z klientem, który ją otworzył: inny klient nie może wysyłać do niej wiadomości, nawet znając jej identyfikator.
+Sesja SSE jest powiązana z klientem, który ją otworzył: inny klient nie może wysyłać do niej wiadomości, nawet znając jej identyfikator. Endpoint `/mcp` nie tworzy sesji, więc klucz jest sprawdzany przy każdym żądaniu.
 
 ### Limity żądań
 
@@ -162,14 +192,15 @@ Testy same ustawiają testowe klucze (`tests/conftest.py`), więc nie potrzebuj�
 
 Skrypt `benchmarks/overhead.py` mierzy, ile czasu dokłada brama do wywołania narzędzia. Sam uruchamia serwer matematyczny (w trybach SSE i Streamable HTTP) oraz bramę na wolnych portach, więc nie wymaga Dockera ani pliku `.env`. Dla każdego transportu mierzy to samo wywołanie `calculate("2 + 2")` dwiema ścieżkami:
 - **bezpośrednio:** klient → serwer,
-- **przez bramę:** klient → (SSE) → brama → (transport) → serwer.
+- **przez bramę:** klient → (SSE albo Streamable HTTP) → brama → (transport) → serwer.
 
 Narzut bramy to różnica opóźnień obu ścieżek. Każda ścieżka jest mierzona w dwóch scenariuszach: jeden klient wywołujący narzędzie kolejno (czyste opóźnienie) oraz kilku klientów jednocześnie (opóźnienie i przepustowość pod obciążeniem). Wywołania zakończone błędem nie są wliczane do opóźnień i są raportowane osobno.
 
 ```bash
 python benchmarks/overhead.py --label po_puli      # pomiar, wynik w benchmarks/results/overhead_po_puli.json
 python benchmarks/plot_overhead.py                 # wykresy PNG (300 DPI) dla wszystkich wyników
-python benchmarks/plot_overhead.py --compare przed_pula po_puli --names "bez puli sesji" "z pulą sesji"
+python benchmarks/plot_overhead.py --compare przed_pula po_puli --names "bez puli sesji" "z pulą sesji" \
+    --title "Narzut bramy MCP przed i po wprowadzeniu puli sesji"
 ```
 
 Tryb `--compare` rysuje narzut bramy z dwóch pomiarów i wypisuje tabelę z wynikami (Markdown).
@@ -189,4 +220,19 @@ Pomiary bez puli sesji (każde wywołanie otwierało nowe połączenie z serwere
 
 Wykres: `benchmarks/results/porownanie_przed_pula_vs_po_puli.png`, surowe dane: `benchmarks/results/overhead_*.json`. Wartości bezwzględne zależą od obciążenia komputera, dlatego porównywane pomiary należy wykonywać bezpośrednio po sobie.
 
-Parametry: `--calls` (liczba mierzonych wywołań, domyślnie 200), `--warmup` (wywołania rozgrzewające, domyślnie 10), `--concurrency` (liczba klientów w scenariuszu współbieżnym, domyślnie 10), `--transports` (podzbiór transportów).
+Parametry: `--calls` (liczba mierzonych wywołań, domyślnie 200), `--warmup` (wywołania rozgrzewające, domyślnie 10), `--concurrency` (liczba klientów w scenariuszu współbieżnym, domyślnie 10), `--transports` (podzbiór transportów brama → serwer), `--gateway-transport` (transport klient → brama: `sse` albo `streamable_http`, domyślnie `sse`).
+
+### Wyniki: transport klient → brama
+
+Te same pomiary (z pulą sesji), gdy klient łączy się z bramą przez SSE (`/sse`) albo przez bezstanowy Streamable HTTP (`/mcp`), wykonane bezpośrednio po sobie:
+
+| Transport brama → serwer | Scenariusz | Narzut: klient przez SSE | Narzut: klient przez Streamable HTTP | Przepustowość: SSE | Przepustowość: Streamable HTTP |
+|---|---|---|---|---|---|
+| Streamable HTTP | jeden klient | +4,5 ms | +2,8 ms | – | – |
+| Streamable HTTP | 10 klientów jednocześnie | +24 ms | +20 ms | 177 wywołań/s | 195 wywołań/s |
+| SSE | jeden klient | +3,7 ms | +3,0 ms | – | – |
+| SSE | 10 klientów jednocześnie | +20 ms | +22 ms | 262 wywołań/s | 266 wywołań/s |
+| stdio | jeden klient | +3,9 ms | +3,1 ms | – | – |
+| stdio | 10 klientów jednocześnie | +22 ms | +15 ms | 379 wywołań/s | 487 wywołań/s |
+
+Tryb bezstanowy nie zwiększa narzutu: różnice między transportami są rzędu 1 ms, czyli na poziomie rozrzutu między powtórzeniami pomiaru. Wykres: `benchmarks/results/porownanie_klient_sse_vs_klient_http.png`.
