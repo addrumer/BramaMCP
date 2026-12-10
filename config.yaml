@@ -27,7 +27,7 @@ servers:
 # `rate_limit` (opcjonalny): najwyżej `calls` żądań (tools/list i tools/call) w ciągu `period` sekund.
 clients:
   # Asystent ogólny - dostęp do wszystkich narzędzi, bez limitu żądań
-  # (używany m.in. przez benchmarks/load_test.py)
+  # (np. do ręcznych testów i demonstracji)
   assistant:
     key_env: GATEWAY_API_KEY
     allowed_tools: ["*"]
