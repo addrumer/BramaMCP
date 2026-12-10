@@ -11,6 +11,8 @@ from mcp.types import (
     CallToolResult,
 )
 from gateway.config import ServerConfig
+from mcp.shared.exceptions import MCPError
+from gateway.rate_limit import rate_limiter
 from gateway.registry import registry
 from gateway.security import client_from_context
 from gateway.transports import open_session
@@ -23,6 +25,13 @@ gateway_server = Server("MCP Gateway")
 # a nie szczegóły wewnętrzne bramy (adresy backendów, treść wyjątków bibliotek).
 class ToolRoutingError(Exception):
     pass
+
+# Kod błędu JSON-RPC dla przekroczenia limitu żądań. Zakres -32000..-32099 jest zarezerwowany
+# na błędy zdefiniowane przez implementację serwera; 29 nawiązuje do HTTP 429 Too Many Requests.
+RATE_LIMITED = -32029
+
+def rate_limit_message(retry_after: float) -> str:
+    return f"Rate limit exceeded, retry in {retry_after:.1f} s"
 
 # Pobiera listę narzędzi z pojedynczego serwera podrzędnego i dodaje prefiks przestrzeni nazw.
 # Dzięki temu unikamy kolizji nazw narzędzi pomiędzy różnymi serwerami backendowymi.
@@ -56,6 +65,12 @@ async def list_tools_handler(context, params: PaginatedRequestParams | dict | No
     if client is None:
         # Brak uwierzytelnionego klienta = brak dostępu (zasada "domyślnie odmawiaj")
         return ListToolsResult(tools=[])
+
+    # Listowanie odpytuje wszystkie serwery, więc też podlega limitowi żądań klienta.
+    # Odmowę zgłaszamy błędem protokołu - pusta lista sugerowałaby, że narzędzi po prostu nie ma.
+    retry_after = rate_limiter.check(client.name, client.rate_limit)
+    if retry_after:
+        raise MCPError(code=RATE_LIMITED, message=rate_limit_message(retry_after))
 
     servers = registry.get_all_servers()
     
@@ -91,6 +106,13 @@ async def call_tool_handler(context, params: CallToolRequestParams) -> CallToolR
         client = client_from_context(context)
         if client is None:
             raise ToolRoutingError("Unauthorized")
+
+        # Limit żądań sprawdzamy przed uprawnieniami - wywołania odrzucone z braku uprawnień
+        # też zużywają limit, więc nie da się masowo "sondować" nazw narzędzi
+        retry_after = rate_limiter.check(client.name, client.rate_limit)
+        if retry_after:
+            raise ToolRoutingError(rate_limit_message(retry_after))
+
         if not client.can_use(name):
             raise ToolRoutingError(f"Access denied to tool: {name}")
 

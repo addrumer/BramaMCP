@@ -49,6 +49,22 @@ Brama egzekwuje uprawnienia w dwóch miejscach:
 
 Sesja SSE jest powiązana z klientem, który ją otworzył: inny klient nie może wysyłać do niej wiadomości, nawet znając jej identyfikator.
 
+### Limity żądań
+
+Klient może mieć opcjonalny limit żądań:
+```yaml
+  weather_bot:
+    key_env: GATEWAY_WEATHER_BOT_KEY
+    allowed_tools: ["weather__*"]
+    rate_limit:
+      calls: 10      # najwyżej 10 żądań...
+      period: 60     # ...w ciągu 60 sekund
+```
+
+Limit działa jak kubełek z żetonami (token bucket): klient może wysłać naraz do `calls` żądań, a potem kolejne żetony dosypują się w stałym tempie (`calls` na `period` sekund). Limit obejmuje `tools/list` i `tools/call`, w tym wywołania odrzucone z braku uprawnień. Po przekroczeniu limitu `tools/call` zwraca błąd `Rate limit exceeded, retry in X s`, a `tools/list` błąd protokołu o kodzie `-32029`. Klient bez `rate_limit` nie ma limitu.
+
+Stan limitów jest przechowywany w pamięci procesu bramy, więc przy kilku instancjach za load balancerem każda liczy limit osobno.
+
 ## Serwery MCP i transporty
 
 Brama łączy się z serwerami MCP przez trzy warianty transportu. Sposób połączenia z danym serwerem określa wyłącznie wpis w pliku konfiguracyjnym (`config.yaml` lokalnie, `config-docker.yaml` w Dockerze), więc dodanie nowego serwera nie wymaga zmian w kodzie bramy:

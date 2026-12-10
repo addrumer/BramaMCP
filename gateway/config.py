@@ -60,6 +60,15 @@ class ServerConfig(BaseModel):
         return self
 
 
+# Limit liczby żądań klienta: najwyżej `calls` żądań w ciągu `period` sekund.
+# frozen=True - limit jest niezmienny po wczytaniu konfiguracji.
+class RateLimitConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    calls: int = Field(gt=0)
+    period: float = Field(gt=0)
+
+
 # Konfiguracja klienta MCP (asystenta AI) i jego uprawnień.
 class ClientConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -71,6 +80,9 @@ class ClientConfig(BaseModel):
     # Wzorce nazw narzędzi, do których klient ma dostęp, np. "weather__*" albo "math__calculate".
     # Pusta lista = brak dostępu do jakiegokolwiek narzędzia (zasada najmniejszych uprawnień).
     allowed_tools: List[str] = Field(default_factory=list)
+
+    # Opcjonalny limit żądań (tools/list i tools/call). Brak = bez limitu.
+    rate_limit: Optional[RateLimitConfig] = None
 
     @field_validator("allowed_tools")
     @classmethod

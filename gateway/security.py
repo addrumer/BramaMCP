@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Optional, Tuple
 
-from gateway.config import GatewayConfig
+from gateway.config import GatewayConfig, RateLimitConfig
 
 # Moduł kontroli dostępu bramy.
 #
@@ -35,6 +35,7 @@ class Client:
     name: str
     key: str
     allowed_tools: Tuple[str, ...]
+    rate_limit: Optional[RateLimitConfig] = None
 
     def can_use(self, tool_name: str) -> bool:
         """Czy klient ma prawo do narzędzia o podanej (prefiksowanej) nazwie, np. 'weather__get_weather'.
@@ -46,7 +47,7 @@ class Client:
 
     def __repr__(self) -> str:
         # Klucz nie może trafić do logów ani komunikatów błędów
-        return f"Client(name={self.name!r}, allowed_tools={self.allowed_tools!r})"
+        return f"Client(name={self.name!r}, allowed_tools={self.allowed_tools!r}, rate_limit={self.rate_limit!r})"
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,12 @@ def load_access_control(config: GatewayConfig) -> AccessControl:
         )
 
     clients = tuple(
-        Client(name=name, key=_read_key(client.key_env), allowed_tools=tuple(client.allowed_tools))
+        Client(
+            name=name,
+            key=_read_key(client.key_env),
+            allowed_tools=tuple(client.allowed_tools),
+            rate_limit=client.rate_limit,
+        )
         for name, client in config.clients.items()
     )
 
