@@ -318,18 +318,20 @@ Tryb bezstanowy nie zwiększa narzutu: różnice między transportami są rzędu
 
 ### Wyniki: wersja protokołu 2025-11-25 a 2026-07-28
 
-Powyższe pomiary powstały w wersji 2025-11-25. Opcja `--protocol` (`legacy` albo `auto`) wybiera wersję dla wszystkich połączeń: klienta z serwerem, klienta z bramą (`/mcp`) i bramy z serwerami. Pierwsza para pomiarów w wersji 2026-07-28 wykazała narzut ok. 12 ms zamiast ok. 4 ms. Przyczyną było to, że SDK przy każdym `tools/call` wywołuje handler `tools/list` bramy, a ten odpytywał wszystkie serwery (zob. „Wersje protokołu MCP”). Po dodaniu pamięci podręcznej list narzędzi pomiar powtórzono. Pary wykonano bezpośrednio po sobie:
+Powyższe pomiary powstały w wersji 2025-11-25. Opcja `--protocol` (`legacy` albo `auto`) wybiera wersję dla wszystkich połączeń: klienta z serwerem, klienta z bramą (`/mcp`) i bramy z serwerami. Pierwszy pomiar w wersji 2026-07-28 wykazał narzut ok. 2,5–3 razy większy niż w 2025-11-25. Przyczyną było to, że SDK przy każdym `tools/call` wywołuje handler `tools/list` bramy, a ten odpytywał wszystkie serwery (zob. „Wersje protokołu MCP”). Po dodaniu pamięci podręcznej list narzędzi wszystkie warianty zmierzono ponownie, bezpośrednio po sobie. Wariant bez pamięci podręcznej to obecna brama z `GATEWAY_TOOLS_CACHE_TTL=0`:
 
 | Transport brama → serwer | Scenariusz | 2026-07-28 bez pamięci podręcznej | 2025-11-25 | 2026-07-28 |
 |---|---|---|---|---|
-| Streamable HTTP | jeden klient | +11 ms | +3,9 ms | +4,2 ms |
-| Streamable HTTP | 10 klientów jednocześnie | 62 wywołań/s | 98 wywołań/s | 174 wywołań/s |
-| SSE | jeden klient | +12 ms | +4,0 ms | +4,1 ms |
-| SSE | 10 klientów jednocześnie | 73 wywołań/s | 168 wywołań/s | 152 wywołań/s |
-| stdio | jeden klient | +13 ms | +4,9 ms | +5,2 ms |
-| stdio | 10 klientów jednocześnie | 91 wywołań/s | 233 wywołań/s | 253 wywołań/s |
+| Streamable HTTP | jeden klient | +4,7 ms | +2,0 ms | +1,9 ms |
+| Streamable HTTP | 10 klientów jednocześnie | 378 wywołań/s | 329 wywołań/s | 485 wywołań/s |
+| SSE | jeden klient | +4,6 ms | +1,9 ms | +2,0 ms |
+| SSE | 10 klientów jednocześnie | 337 wywołań/s | 498 wywołań/s | 473 wywołań/s |
+| stdio | jeden klient | +4,8 ms | +1,8 ms | +2,1 ms |
+| stdio | 10 klientów jednocześnie | 489 wywołań/s | 827 wywołań/s | 892 wywołań/s |
 
-Z pamięcią podręczną narzut bramy jest w obu wersjach taki sam (różnice ok. 0,3 ms). Bezstanowa wersja 2026-07-28 daje wyższą przepustowość przy Streamable HTTP, a przy pozostałych transportach różnica mieści się w rozrzucie pomiaru. Wykresy: `benchmarks/results/porownanie_protokol_2025_vs_protokol_2026.png` i `benchmarks/results/porownanie_bez_pamieci_2026_vs_protokol_2026.png`.
+Z pamięcią podręczną narzut bramy jest w obu wersjach taki sam: ok. 2 ms, różnice do 0,3 ms. Bez niej klient w wersji 2026-07-28 płaci przy trzech serwerach ok. 2,7 ms więcej za każde wywołanie, a koszt rośnie z liczbą serwerów (zob. „Pomiary skalowalności”). Bezstanowa wersja 2026-07-28 daje wyższą przepustowość przy Streamable HTTP (485 wobec 329 wywołań/s). Przy pozostałych transportach różnica mieści się w rozrzucie pomiaru.
+
+Pierwsze pomiary wykonano, gdy komputer był obciążony innymi programami. Dały wyższe wartości (ok. +4 ms z pamięcią podręczną i +11–13 ms bez niej), ale te same wnioski. Wykresy: `benchmarks/results/porownanie_protokol_2025_vs_protokol_2026.png` i `benchmarks/results/porownanie_bez_pamieci_2026_vs_protokol_2026.png`.
 
 ## Pomiary skalowalności
 
