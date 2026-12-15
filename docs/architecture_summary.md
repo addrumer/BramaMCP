@@ -32,7 +32,7 @@ Brama łączy narzędzia wielu serwerów w jedną listę. Aby uniknąć konflikt
 
 **Brama → serwery.** Obsługiwane są trzy transporty MCP: SSE (wersja protokołu 2024-11-05), Streamable HTTP (od 2025-03-26) i stdio (serwer jako proces potomny). Każdy transport to jedna funkcja w `gateway/transports.py` zarejestrowana w słowniku `TRANSPORTS`; reszta bramy dostaje gotową, zainicjalizowaną sesję MCP i nie zależy od transportu. Negocjację wersji protokołu wykonuje SDK MCP podczas inicjalizacji sesji.
 
-**Nowy serwer bez zmian w kodzie.** Serwer dodaje się wpisem w pliku konfiguracyjnym albo przez `POST /api/servers` w trakcie działania bramy. Serwery stdio można dodać wyłącznie w pliku konfiguracyjnym, bo przez API oznaczałoby to uruchamianie dowolnych komend na maszynie bramy.
+**Nowy serwer bez zmian w kodzie.** Serwer dodaje się wpisem w pliku konfiguracyjnym albo przez `POST /api/servers` w trakcie działania bramy, a usuwa przez `DELETE /api/servers/{nazwa}` (zamyka to też sesję z serwerem). `GET /api/servers` pokazuje stan połączenia z każdym serwerem, a z `?check=true` sprawdza wszystkie serwery aktywnie (połączenie i ping MCP). Serwery stdio można dodać wyłącznie w pliku konfiguracyjnym, bo przez API oznaczałoby to uruchamianie dowolnych komend na maszynie bramy.
 
 **Klienci → brama.** Domyślnym endpointem jest `/mcp` (Streamable HTTP) w trybie bezstanowym z odpowiedziami JSON. Brama nie przechowuje sesji klientów, a każde żądanie jest samodzielnie uwierzytelniane, więc dowolna instancja bramy może obsłużyć dowolne żądanie. Pozwala to skalować bramę poziomo za zwykłym load balancerem, bez przyklejania klienta do instancji. Endpoint `/sse` pozostaje dla klientów obsługujących tylko starszy transport.
 

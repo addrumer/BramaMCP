@@ -1,5 +1,9 @@
+import logging
+from unittest.mock import MagicMock, patch
+
 import pytest
 from fastapi.testclient import TestClient
+from gateway.config import ServerConfig
 from gateway.main import app
 from gateway.registry import registry
 from tests.conftest import TEST_CLIENT_KEY, TEST_ADMIN_KEY
@@ -113,3 +117,75 @@ def test_admin_masks_secrets():
     response = client.get("/api/servers", headers=ADMIN_HEADERS)
     assert response.json()["secured"]["headers"] == {"Authorization": "***"}
     assert "backend-secret" not in response.text
+
+
+# --- Stan serwerów i usuwanie serwera w trakcie działania ---
+
+ADMIN = {"Authorization": f"Bearer {TEST_ADMIN_KEY}"}
+
+
+def test_admin_lists_server_status():
+    """GET /api/servers podaje stan połączenia; nieużywany serwer nie ma jeszcze sesji."""
+    registry.add_server("math", ServerConfig(transport="streamable_http", url="http://mock/mcp"))
+    servers = client.get("/api/servers", headers=ADMIN).json()
+    assert servers["math"]["status"] == {"state": "not_connected"}
+
+
+def test_admin_check_servers_actively():
+    """?check=true sprawdza wszystkie serwery przez pulę sesji (połączenie i ping)."""
+    registry.add_server("math", ServerConfig(transport="streamable_http", url="http://mock/mcp"))
+    registry.add_server("weather", ServerConfig(url="http://mock/sse"))
+
+    async def fake_check(name, config):
+        if name == "math":
+            return {"state": "connected", "idle_s": 0.0}
+        return {"state": "disconnected", "last_error": "connect failed: refused", "check_error": "refused"}
+
+    pool = MagicMock()
+    pool.check = fake_check
+    with patch("gateway.main.session_pool", pool):
+        servers = client.get("/api/servers?check=true", headers=ADMIN).json()
+    assert servers["math"]["status"]["state"] == "connected"
+    assert servers["weather"]["status"]["state"] == "disconnected"
+    pool.status.assert_not_called()
+
+
+def test_admin_remove_server(caplog):
+    caplog.set_level(logging.INFO, logger="gateway")
+    registry.add_server("math", ServerConfig(transport="streamable_http", url="http://mock/mcp"))
+    pool = MagicMock()
+    pool.remove.return_value = True
+    with patch("gateway.main.session_pool", pool):
+        response = client.delete("/api/servers/math", headers=ADMIN)
+
+    assert response.status_code == 200
+    assert registry.get_server("math") is None
+    assert "math" not in client.get("/api/servers", headers=ADMIN).json()
+    # Sesja z usuniętym serwerem jest zamykana, a zmiana trafia do logu audytowego
+    pool.remove.assert_called_once_with("math")
+    [record] = [r for r in caplog.records if r.getMessage() == "server_removed"]
+    assert record.fields == {"server": "math", "session_closed": True}
+
+
+def test_admin_remove_unknown_server():
+    response = client.delete("/api/servers/nonexistent", headers=ADMIN)
+    assert response.status_code == 404
+
+
+def test_admin_remove_requires_admin_key():
+    registry.add_server("math", ServerConfig(transport="streamable_http", url="http://mock/mcp"))
+    response = client.delete("/api/servers/math", headers={"Authorization": f"Bearer {TEST_CLIENT_KEY}"})
+    assert response.status_code == 401
+    assert registry.get_server("math") is not None
+
+
+def test_admin_replace_server_closes_old_session():
+    """Zmiana konfiguracji serwera zamyka sesję otwartą ze starą konfiguracją; ta sama konfiguracja nie."""
+    payload = {"name": "math", "transport": "streamable_http", "url": "http://mock/mcp"}
+    pool = MagicMock()
+    with patch("gateway.main.session_pool", pool):
+        client.post("/api/servers", headers=ADMIN, json=payload)  # nowy serwer
+        client.post("/api/servers", headers=ADMIN, json=payload)  # ta sama konfiguracja
+        pool.remove.assert_not_called()
+        client.post("/api/servers", headers=ADMIN, json={**payload, "url": "http://other/mcp"})
+    pool.remove.assert_called_once_with("math")

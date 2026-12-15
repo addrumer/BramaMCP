@@ -24,6 +24,9 @@ Obsługa awarii:
   nie wiadomo, czy narzędzie zostało wykonane, a ponowienie mogłoby wykonać je drugi raz
   (semantyka "co najwyżej raz"),
 - zmiana konfiguracji serwera (np. przez API administracyjne) otwiera nową sesję.
+
+Pula zna też stan połączenia z każdym serwerem (status) i umie go sprawdzić na żądanie (check):
+z tego korzysta GET /api/servers. Usunięcie serwera z rejestru zamyka jego sesję (remove).
 """
 import asyncio
 import logging
@@ -44,6 +47,8 @@ CONNECT_TIMEOUT = 10.0
 # Sesja nieużywana dłużej niż tyle sekund jest przed użyciem sprawdzana pingiem
 IDLE_CHECK_AFTER = 30.0
 PING_TIMEOUT = 2.0
+# Maksymalny czas aktywnego sprawdzenia serwera (połączenie, jeśli trzeba, i ping) [s]
+CHECK_TIMEOUT = 5.0
 
 Opener = Callable[[ServerConfig], AsyncContextManager[ClientSession]]
 
@@ -95,6 +100,15 @@ class _PooledSession:
         self._ready = asyncio.Event()
         self._stop = asyncio.Event()
         self.task = asyncio.create_task(self._run(), name=f"mcp-session:{server_name}")
+
+    @property
+    def ready(self) -> bool:
+        """Czy próba połączenia już się zakończyła (sukcesem albo błędem)."""
+        return self._ready.is_set()
+
+    @property
+    def error(self) -> Optional[BaseException]:
+        return self._error
 
     async def _run(self):
         start = time.perf_counter()
@@ -148,6 +162,8 @@ class SessionPool:
         self._sessions: Dict[str, _PooledSession] = {}
         # Zadania zamykanych sesji - trzymamy referencje, żeby asyncio nie usunęło ich w trakcie pracy
         self._closing: Set[asyncio.Task] = set()
+        # Przyczyna ostatniej utraty połączenia z serwerem (do statusu w GET /api/servers)
+        self._last_errors: Dict[str, str] = {}
 
     def _current(self, server_name: str, config: ServerConfig) -> _PooledSession:
         """Zwraca aktualną sesję serwera albo zaczyna nową (brak sesji, zerwana, zmieniona konfiguracja).
@@ -166,6 +182,8 @@ class SessionPool:
     def _discard(self, entry: _PooledSession, reason: Optional[str] = None):
         if self._sessions.get(entry.server_name) is entry:
             del self._sessions[entry.server_name]
+        if reason:
+            self._last_errors[entry.server_name] = reason
         entry.close(reason)
         if not entry.task.done():
             self._closing.add(entry.task)
@@ -175,9 +193,10 @@ class SessionPool:
         entry = self._current(server_name, config)
         try:
             session = await entry.wait_ready()
-        except BackendConnectionError:
-            self._discard(entry)
+        except BackendConnectionError as e:
+            self._discard(entry, reason=f"connect failed: {e}")
             raise
+        self._last_errors.pop(server_name, None)
 
         if self._clock() - entry.last_used > IDLE_CHECK_AFTER:
             # Długo nieużywana sesja mogła zostać zerwana (np. restart serwera) - sprawdzamy ją pingiem
@@ -189,9 +208,10 @@ class SessionPool:
                 entry = self._current(server_name, config)
                 try:
                     session = await entry.wait_ready()
-                except BackendConnectionError:
-                    self._discard(entry)
+                except BackendConnectionError as e:
+                    self._discard(entry, reason=f"connect failed: {e}")
                     raise
+                self._last_errors.pop(server_name, None)
         return entry, session
 
     @asynccontextmanager
@@ -210,6 +230,55 @@ class SessionPool:
             raise
         else:
             entry.last_used = self._clock()
+
+    def status(self, server_name: str) -> dict:
+        """Ostatni znany stan połączenia z serwerem (bez łączenia się z nim).
+
+        - "connected": sesja jest otwarta (idle_s: ile sekund minęło od ostatniego użycia),
+        - "connecting": trwa nawiązywanie sesji,
+        - "disconnected": połączenie się nie udało albo zostało zerwane (last_error: przyczyna);
+          następne żądanie spróbuje połączyć się ponownie,
+        - "not_connected": serwer nie był jeszcze używany (sesje otwierane są przy pierwszym użyciu).
+        """
+        entry = self._sessions.get(server_name)
+        if entry is not None:
+            if not entry.closed:
+                if entry.ready:
+                    return {"state": "connected", "idle_s": round(self._clock() - entry.last_used, 1)}
+                return {"state": "connecting"}
+            # Sesja zerwana w tle (np. koniec procesu stdio), jeszcze nieodrzucona przez pulę
+            return {"state": "disconnected", "last_error": describe_error(entry.error)}
+        if server_name in self._last_errors:
+            return {"state": "disconnected", "last_error": self._last_errors[server_name]}
+        return {"state": "not_connected"}
+
+    async def check(self, server_name: str, config: ServerConfig, timeout: float = CHECK_TIMEOUT) -> dict:
+        """Aktywnie sprawdza serwer: nawiązuje sesję (jeśli jej nie ma) i wysyła ping MCP.
+
+        Zwraca stan jak status(); przy niepowodzeniu dodaje check_error z przyczyną.
+        Udane sprawdzenie zostawia otwartą sesję, z której skorzystają kolejne żądania.
+        """
+        try:
+            async with asyncio.timeout(timeout):
+                async with self.session(server_name, config) as session:
+                    await session.send_ping()
+        except Exception as e:
+            return {**self.status(server_name), "check_error": describe_error(e)}
+        return self.status(server_name)
+
+    def remove(self, server_name: str) -> bool:
+        """Zamyka sesję serwera usuniętego z rejestru lub zmienionego (bez czekania na zamknięcie).
+
+        Żądania w toku do tego serwera dostaną błąd zamkniętego połączenia.
+        Zwraca True, jeśli była otwarta sesja do zamknięcia.
+        """
+        self._last_errors.pop(server_name, None)
+        entry = self._sessions.get(server_name)
+        if entry is None:
+            return False
+        was_open = not entry.closed
+        self._discard(entry)
+        return was_open
 
     async def close(self):
         """Zamyka wszystkie sesje (przy zatrzymaniu bramy); procesy serwerów stdio są kończone."""

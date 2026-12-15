@@ -245,3 +245,106 @@ async def test_router_shares_backend_session_between_clients(pool, backend):
     finally:
         registry.remove_server("weather")
     assert len(backend.opened) == 1
+
+
+# --- Stan połączenia, aktywne sprawdzenie i usuwanie serwera (GET/DELETE /api/servers) ---
+
+@pytest.mark.asyncio
+async def test_status_of_unused_and_connected_server(pool):
+    assert pool.status("math") == {"state": "not_connected"}
+    await use(pool)
+    assert pool.status("math") == {"state": "connected", "idle_s": 0.0}
+    pool.clock.now += 12.5
+    assert pool.status("math") == {"state": "connected", "idle_s": 12.5}
+
+
+@pytest.mark.asyncio
+async def test_status_while_connecting(pool, backend):
+    backend.connect_delay = 0.05
+    request = asyncio.create_task(use(pool))
+    await asyncio.sleep(0)
+    assert pool.status("math") == {"state": "connecting"}
+    await request
+
+
+@pytest.mark.asyncio
+async def test_status_after_failed_connect_and_recovery(pool, backend):
+    backend.connect_error = ConnectionRefusedError("refused")
+    with pytest.raises(BackendConnectionError):
+        await use(pool)
+    status = pool.status("math")
+    assert status["state"] == "disconnected"
+    assert "connect failed" in status["last_error"] and "refused" in status["last_error"]
+
+    backend.connect_error = None
+    await use(pool)
+    assert pool.status("math")["state"] == "connected"
+
+
+@pytest.mark.asyncio
+async def test_status_after_crash_in_background(pool, backend):
+    """Awaria połączenia w tle jest widoczna w statusie, zanim kolejne żądanie odrzuci sesję."""
+    await use(pool)
+    backend.crash.set()
+    for _ in range(10):
+        await asyncio.sleep(0)
+    status = pool.status("math")
+    assert status["state"] == "disconnected"
+    assert "backend crashed" in status["last_error"]
+
+
+@pytest.mark.asyncio
+async def test_check_connects_and_pings(pool, backend):
+    assert await pool.check("math", CONFIG) == {"state": "connected", "idle_s": 0.0}
+    assert len(backend.opened) == 1
+    assert backend.opened[0].pings == 1
+    # Sesja zostaje w puli dla kolejnych żądań
+    await use(pool)
+    assert len(backend.opened) == 1
+
+
+@pytest.mark.asyncio
+async def test_check_reports_unreachable_server(pool, backend):
+    backend.connect_error = ConnectionRefusedError("refused")
+    status = await pool.check("math", CONFIG)
+    assert status["state"] == "disconnected"
+    assert "refused" in status["check_error"]
+
+
+@pytest.mark.asyncio
+async def test_check_reports_failed_ping(pool, backend):
+    await use(pool)
+    backend.opened[0].ping_error = ConnectionResetError("gone")
+    status = await pool.check("math", CONFIG)
+    assert status["state"] == "disconnected"
+    assert "gone" in status["last_error"]
+
+
+@pytest.mark.asyncio
+async def test_check_times_out(pool, backend):
+    backend.connect_delay = 1.0
+    status = await pool.check("math", CONFIG, timeout=0.01)
+    assert status == {"state": "connecting", "check_error": "TimeoutError"}
+
+
+@pytest.mark.asyncio
+async def test_remove_closes_session(pool, backend):
+    await use(pool)
+    assert pool.remove("math") is True
+    for _ in range(10):  # zamykanie odbywa się w tle
+        await asyncio.sleep(0)
+    assert backend.closed == backend.opened
+    assert pool.status("math") == {"state": "not_connected"}
+    assert pool.remove("math") is False
+    # Ponowne dodanie serwera otwiera nową sesję
+    await use(pool)
+    assert len(backend.opened) == 2
+
+
+@pytest.mark.asyncio
+async def test_remove_clears_last_error(pool, backend):
+    backend.connect_error = ConnectionRefusedError("refused")
+    with pytest.raises(BackendConnectionError):
+        await use(pool)
+    assert pool.remove("math") is False
+    assert pool.status("math") == {"state": "not_connected"}

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 import uvicorn
@@ -104,9 +105,22 @@ def mask_secrets(config: ServerConfig) -> dict:
     return data
 
 @admin_router.get("")
-async def get_servers():
-    """Zwraca słownik wszystkich aktualnie zarejestrowanych serwerów (bez wartości sekretów)."""
-    return {name: mask_secrets(config) for name, config in registry.get_all_servers().items()}
+async def get_servers(check: bool = False):
+    """Zwraca zarejestrowane serwery (bez wartości sekretów) wraz ze stanem połączenia z każdym.
+
+    Domyślnie stan jest ostatnim znanym stanem z puli sesji (bez łączenia się z serwerami).
+    Z parametrem ?check=true brama aktywnie sprawdza wszystkie serwery równolegle
+    (nawiązuje sesję, jeśli trzeba, i wysyła ping MCP), co trwa najwyżej kilka sekund.
+    """
+    servers = dict(registry.get_all_servers())
+    if check:
+        statuses = await asyncio.gather(*(session_pool.check(name, config) for name, config in servers.items()))
+    else:
+        statuses = [session_pool.status(name) for name in servers]
+    return {
+        name: {**mask_secrets(config), "status": status}
+        for (name, config), status in zip(servers.items(), statuses)
+    }
 
 @admin_router.post("")
 async def add_server(registration: ServerRegistration):
@@ -120,12 +134,30 @@ async def add_server(registration: ServerRegistration):
             detail="Serwery stdio można dodać wyłącznie w pliku konfiguracyjnym bramy.",
         )
     config = ServerConfig(**registration.model_dump(exclude={"name"}))
-    replaced = registry.get_server(registration.name) is not None
+    previous = registry.get_server(registration.name)
+    replaced = previous is not None
     registry.add_server(registration.name, config)
+    if replaced and previous != config:
+        # Sesja otwarta ze starą konfiguracją (np. innym adresem) nie będzie już używana
+        session_pool.remove(registration.name)
     # Zmiana konfiguracji w trakcie działania - wpis audytowy (bez nagłówków i zmiennych środowiskowych)
     log_event(logging.INFO, "server_added", server=registration.name, transport=config.transport,
               url=config.url, replaced=replaced)
     return {"message": f"Server {registration.name} added successfully."}
+
+@admin_router.delete("/{name}")
+async def remove_server(name: str):
+    """Usuwa serwer z rejestru w trakcie działania bramy i zamyka sesję z nim.
+
+    Narzędzia serwera znikają z tools/list, a ich wywołania kończą się błędem nieznanego serwera.
+    Rejestr nie jest zapisywany, więc serwer z pliku konfiguracyjnego wróci po restarcie bramy.
+    """
+    if registry.get_server(name) is None:
+        raise HTTPException(status_code=404, detail=f"Server not found: {name}")
+    registry.remove_server(name)
+    session_closed = session_pool.remove(name)
+    log_event(logging.INFO, "server_removed", server=name, session_closed=session_closed)
+    return {"message": f"Server {name} removed."}
 
 metrics_router = APIRouter(prefix="/api/metrics", dependencies=[Depends(verify_admin_key)])
 

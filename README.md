@@ -128,15 +128,37 @@ python -m mock_servers.weather_server.main --port 8001 --transport sse
 python -m mock_servers.math_server.main --port 8002 --transport streamable-http
 ```
 
-### Dodawanie serwera w trakcie działania bramy
+### Zarządzanie serwerami w trakcie działania bramy
 
-Administrator może dodać serwer bez restartu bramy przez `POST /api/servers` (klucz `GATEWAY_ADMIN_KEY`), podając konfigurację w formacie JSON:
+API administracyjne (klucz `GATEWAY_ADMIN_KEY`) pozwala zmieniać rejestr serwerów bez restartu bramy:
+
+| Żądanie | Działanie |
+|---|---|
+| `GET /api/servers` | lista serwerów z ostatnim znanym stanem połączenia (bez łączenia się z serwerami) |
+| `GET /api/servers?check=true` | jak wyżej, ale brama aktywnie sprawdza wszystkie serwery równolegle: nawiązuje sesję, jeśli jej nie ma, i wysyła ping MCP (najwyżej 5 s) |
+| `POST /api/servers` | dodaje serwer albo zmienia konfigurację istniejącego |
+| `DELETE /api/servers/{nazwa}` | usuwa serwer i zamyka sesję z nim; jego narzędzia znikają z `tools/list` |
+
+Dodanie serwera:
 ```bash
 curl -X POST http://localhost:8000/api/servers \
   -H "Authorization: Bearer <GATEWAY_ADMIN_KEY>" -H "Content-Type: application/json" \
   -d '{"name": "remote", "transport": "streamable_http", "url": "http://remote:9000/mcp"}'
 ```
-Serwery stdio można dodać wyłącznie w pliku konfiguracyjnym: przez API oznaczałoby to możliwość uruchamiania dowolnych komend na maszynie bramy. `GET /api/servers` zwraca listę serwerów z ukrytymi wartościami nagłówków i zmiennych środowiskowych.
+Serwery stdio można dodać wyłącznie w pliku konfiguracyjnym: przez API oznaczałoby to możliwość uruchamiania dowolnych komend na maszynie bramy. Usunąć przez API można każdy serwer. Rejestr nie jest zapisywany na dysku, więc po restarcie bramy obowiązuje znów plik konfiguracyjny.
+
+`GET /api/servers` ukrywa wartości nagłówków i zmiennych środowiskowych, a w polu `status` podaje stan połączenia z każdym serwerem. Przykład z `?check=true`, gdy serwer `weather` nie działa:
+```json
+{
+  "math":    {"transport": "stdio", "command": "python", "...": "...",
+              "status": {"state": "connected", "idle_s": 0.0}},
+  "weather": {"transport": "sse", "url": "http://127.0.0.1:8001/sse", "...": "...",
+              "status": {"state": "disconnected",
+                         "last_error": "connect failed: ConnectError: All connection attempts failed",
+                         "check_error": "BackendConnectionError: ConnectError: All connection attempts failed"}}
+}
+```
+Możliwe stany: `connected` (sesja otwarta, `idle_s` to czas od ostatniego użycia), `connecting` (trwa nawiązywanie), `disconnected` (połączenie się nie udało albo zostało zerwane, `last_error` podaje przyczynę; następne żądanie spróbuje połączyć się ponownie) i `not_connected` (serwer nie był jeszcze używany, bo sesje otwierane są przy pierwszym użyciu).
 
 ### Połączenia z serwerami (pula sesji)
 
@@ -146,7 +168,7 @@ Obsługa awarii:
 - zerwana sesja (koniec procesu stdio, restart serwera, sesja nieznana serwerowi Streamable HTTP) jest odrzucana, a następne wywołanie otwiera nową,
 - sesja nieużywana dłużej niż 30 s jest przed użyciem sprawdzana pingiem MCP, więc restart serwera w czasie bezczynności nie powoduje błędu,
 - wywołanie przerwane awarią połączenia nie jest ponawiane automatycznie, bo nie wiadomo, czy narzędzie zdążyło się wykonać (semantyka „co najwyżej raz”),
-- zmiana konfiguracji serwera przez `POST /api/servers` otwiera sesję według nowej konfiguracji,
+- zmiana konfiguracji serwera przez `POST /api/servers` zamyka starą sesję, a następne wywołanie otwiera sesję według nowej konfiguracji; `DELETE /api/servers/{nazwa}` zamyka sesję (dla stdio kończy proces serwera), a wywołania w toku do tego serwera kończą się błędem,
 - przy zatrzymaniu bramy wszystkie sesje są zamykane, a procesy serwerów stdio kończone.
 
 Nawiązanie i zerwanie sesji widać w logu jako zdarzenia `backend_connected` i `backend_disconnected`.
@@ -165,7 +187,7 @@ Rejestrowane zdarzenia:
 - `backend_unavailable` – serwer MCP nie odpowiedział przy listowaniu narzędzi,
 - `backend_connected` / `backend_disconnected` – nawiązanie sesji z serwerem (z czasem połączenia) i jej zerwanie (z przyczyną),
 - `auth_failed` – nieudane uwierzytelnienie (`area`: `mcp` lub `admin`), z adresem IP, ale bez podanego klucza,
-- `server_added` – dodanie serwera przez API administracyjne,
+- `server_added` / `server_removed` – dodanie lub usunięcie serwera przez API administracyjne,
 - `gateway_started` – start bramy z listą serwerów i klientów.
 
 Ochrona prywatności w logach:
