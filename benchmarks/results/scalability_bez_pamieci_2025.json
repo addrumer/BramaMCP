@@ -1,0 +1,427 @@
+{
+  "label": "bez_pamieci_2025",
+  "timestamp": "2026-12-10T22:08:50+00:00",
+  "parameters": {
+    "label": "bez_pamieci_2025",
+    "experiments": [
+      "servers",
+      "clients"
+    ],
+    "server_counts": [
+      1,
+      2,
+      5,
+      10,
+      20
+    ],
+    "client_counts": [
+      1,
+      5,
+      10,
+      25,
+      50
+    ],
+    "instances": [
+      1,
+      2,
+      4
+    ],
+    "calls": 100,
+    "calls_per_client": 20,
+    "min_calls": 200,
+    "warmup": 5,
+    "load_processes": 8
+  },
+  "environment": {
+    "python": "3.14.2",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu_count": 20,
+    "mcp": "2.2.0"
+  },
+  "results": {
+    "servers": {
+      "direct_tools_list": {
+        "calls": 100,
+        "errors": 0,
+        "mean_ms": 4.113,
+        "stdev_ms": 0.442,
+        "min_ms": 3.724,
+        "p50_ms": 3.974,
+        "p95_ms": 4.75,
+        "p99_ms": 6.223,
+        "max_ms": 6.632
+      },
+      "points": [
+        {
+          "servers": 1,
+          "tools_list": {
+            "calls": 100,
+            "errors": 0,
+            "mean_ms": 7.452,
+            "stdev_ms": 1.283,
+            "min_ms": 6.414,
+            "p50_ms": 7.197,
+            "p95_ms": 8.346,
+            "p99_ms": 9.799,
+            "max_ms": 18.545
+          },
+          "tools_call": {
+            "calls": 100,
+            "errors": 0,
+            "mean_ms": 7.727,
+            "stdev_ms": 0.555,
+            "min_ms": 6.867,
+            "p50_ms": 7.644,
+            "p95_ms": 8.631,
+            "p99_ms": 8.887,
+            "max_ms": 9.377
+          }
+        },
+        {
+          "servers": 2,
+          "tools_list": {
+            "calls": 100,
+            "errors": 0,
+            "mean_ms": 9.723,
+            "stdev_ms": 0.583,
+            "min_ms": 8.66,
+            "p50_ms": 9.688,
+            "p95_ms": 10.64,
+            "p99_ms": 11.398,
+            "max_ms": 12.572
+          },
+          "tools_call": {
+            "calls": 100,
+            "errors": 0,
+            "mean_ms": 7.461,
+            "stdev_ms": 0.517,
+            "min_ms": 6.735,
+            "p50_ms": 7.348,
+            "p95_ms": 8.405,
+            "p99_ms": 8.777,
+            "max_ms": 8.928
+          }
+        },
+        {
+          "servers": 5,
+          "tools_list": {
+            "calls": 100,
+            "errors": 0,
+            "mean_ms": 16.62,
+            "stdev_ms": 1.356,
+            "min_ms": 14.859,
+            "p50_ms": 16.387,
+            "p95_ms": 18.413,
+            "p99_ms": 19.86,
+            "max_ms": 25.868
+          },
+          "tools_call": {
+            "calls": 100,
+            "errors": 0,
+            "mean_ms": 7.434,
+            "stdev_ms": 0.503,
+            "min_ms": 6.702,
+            "p50_ms": 7.276,
+            "p95_ms": 8.278,
+            "p99_ms": 8.922,
+            "max_ms": 9.28
+          }
+        },
+        {
+          "servers": 10,
+          "tools_list": {
+            "calls": 100,
+            "errors": 0,
+            "mean_ms": 28.48,
+            "stdev_ms": 2.473,
+            "min_ms": 25.675,
+            "p50_ms": 28.203,
+            "p95_ms": 30.266,
+            "p99_ms": 38.972,
+            "max_ms": 44.834
+          },
+          "tools_call": {
+            "calls": 100,
+            "errors": 0,
+            "mean_ms": 9.285,
+            "stdev_ms": 5.698,
+            "min_ms": 6.875,
+            "p50_ms": 8.401,
+            "p95_ms": 11.15,
+            "p99_ms": 15.304,
+            "max_ms": 64.171
+          }
+        },
+        {
+          "servers": 20,
+          "tools_list": {
+            "calls": 100,
+            "errors": 0,
+            "mean_ms": 52.386,
+            "stdev_ms": 4.046,
+            "min_ms": 47.391,
+            "p50_ms": 51.86,
+            "p95_ms": 59.16,
+            "p99_ms": 69.241,
+            "max_ms": 72.751
+          },
+          "tools_call": {
+            "calls": 100,
+            "errors": 0,
+            "mean_ms": 9.09,
+            "stdev_ms": 6.637,
+            "min_ms": 6.965,
+            "p50_ms": 8.422,
+            "p95_ms": 9.968,
+            "p99_ms": 10.939,
+            "max_ms": 74.101
+          }
+        }
+      ]
+    },
+    "clients": {
+      "points": [
+        {
+          "instances": 1,
+          "clients": 1,
+          "calls_per_client": 200,
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 4.654,
+          "stdev_ms": 0.582,
+          "min_ms": 4.044,
+          "p50_ms": 4.434,
+          "p95_ms": 5.769,
+          "p99_ms": 6.766,
+          "max_ms": 6.991,
+          "wall_time_s": 0.931,
+          "throughput_rps": 214.7
+        },
+        {
+          "instances": 1,
+          "clients": 5,
+          "calls_per_client": 40,
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 9.405,
+          "stdev_ms": 1.2,
+          "min_ms": 5.503,
+          "p50_ms": 9.19,
+          "p95_ms": 10.777,
+          "p99_ms": 14.975,
+          "max_ms": 15.677,
+          "wall_time_s": 0.38,
+          "throughput_rps": 526.6
+        },
+        {
+          "instances": 1,
+          "clients": 10,
+          "calls_per_client": 20,
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 19.127,
+          "stdev_ms": 2.061,
+          "min_ms": 10.63,
+          "p50_ms": 18.835,
+          "p95_ms": 24.45,
+          "p99_ms": 26.531,
+          "max_ms": 26.933,
+          "wall_time_s": 0.388,
+          "throughput_rps": 514.9
+        },
+        {
+          "instances": 1,
+          "clients": 25,
+          "calls_per_client": 20,
+          "calls": 500,
+          "errors": 0,
+          "mean_ms": 47.482,
+          "stdev_ms": 4.14,
+          "min_ms": 18.261,
+          "p50_ms": 47.824,
+          "p95_ms": 51.292,
+          "p99_ms": 55.159,
+          "max_ms": 63.897,
+          "wall_time_s": 0.965,
+          "throughput_rps": 518.2
+        },
+        {
+          "instances": 1,
+          "clients": 50,
+          "calls_per_client": 20,
+          "calls": 1000,
+          "errors": 0,
+          "mean_ms": 96.741,
+          "stdev_ms": 11.781,
+          "min_ms": 35.819,
+          "p50_ms": 94.775,
+          "p95_ms": 114.477,
+          "p99_ms": 153.444,
+          "max_ms": 172.84,
+          "wall_time_s": 1.962,
+          "throughput_rps": 509.6
+        },
+        {
+          "instances": 2,
+          "clients": 1,
+          "calls_per_client": 200,
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 4.598,
+          "stdev_ms": 0.353,
+          "min_ms": 4.037,
+          "p50_ms": 4.549,
+          "p95_ms": 5.206,
+          "p99_ms": 5.518,
+          "max_ms": 6.383,
+          "wall_time_s": 0.92,
+          "throughput_rps": 217.4
+        },
+        {
+          "instances": 2,
+          "clients": 5,
+          "calls_per_client": 40,
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 5.909,
+          "stdev_ms": 0.832,
+          "min_ms": 4.172,
+          "p50_ms": 5.791,
+          "p95_ms": 7.156,
+          "p99_ms": 8.952,
+          "max_ms": 10.012,
+          "wall_time_s": 0.248,
+          "throughput_rps": 806.5
+        },
+        {
+          "instances": 2,
+          "clients": 10,
+          "calls_per_client": 20,
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 10.074,
+          "stdev_ms": 1.62,
+          "min_ms": 7.795,
+          "p50_ms": 9.714,
+          "p95_ms": 11.999,
+          "p99_ms": 16.967,
+          "max_ms": 21.754,
+          "wall_time_s": 0.215,
+          "throughput_rps": 928.9
+        },
+        {
+          "instances": 2,
+          "clients": 25,
+          "calls_per_client": 20,
+          "calls": 500,
+          "errors": 0,
+          "mean_ms": 24.213,
+          "stdev_ms": 2.491,
+          "min_ms": 13.622,
+          "p50_ms": 24.091,
+          "p95_ms": 27.329,
+          "p99_ms": 34.311,
+          "max_ms": 39.545,
+          "wall_time_s": 0.51,
+          "throughput_rps": 979.6
+        },
+        {
+          "instances": 2,
+          "clients": 50,
+          "calls_per_client": 20,
+          "calls": 1000,
+          "errors": 0,
+          "mean_ms": 49.835,
+          "stdev_ms": 5.998,
+          "min_ms": 22.152,
+          "p50_ms": 49.054,
+          "p95_ms": 56.845,
+          "p99_ms": 73.352,
+          "max_ms": 92.022,
+          "wall_time_s": 1.023,
+          "throughput_rps": 977.8
+        },
+        {
+          "instances": 4,
+          "clients": 1,
+          "calls_per_client": 200,
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 4.586,
+          "stdev_ms": 0.389,
+          "min_ms": 3.995,
+          "p50_ms": 4.484,
+          "p95_ms": 5.218,
+          "p99_ms": 5.624,
+          "max_ms": 6.466,
+          "wall_time_s": 0.918,
+          "throughput_rps": 217.9
+        },
+        {
+          "instances": 4,
+          "clients": 5,
+          "calls_per_client": 40,
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 5.521,
+          "stdev_ms": 0.632,
+          "min_ms": 4.282,
+          "p50_ms": 5.392,
+          "p95_ms": 6.64,
+          "p99_ms": 7.233,
+          "max_ms": 8.353,
+          "wall_time_s": 0.238,
+          "throughput_rps": 841.6
+        },
+        {
+          "instances": 4,
+          "clients": 10,
+          "calls_per_client": 20,
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 8.211,
+          "stdev_ms": 1.634,
+          "min_ms": 4.672,
+          "p50_ms": 7.842,
+          "p95_ms": 11.441,
+          "p99_ms": 12.204,
+          "max_ms": 12.607,
+          "wall_time_s": 0.177,
+          "throughput_rps": 1130.8
+        },
+        {
+          "instances": 4,
+          "clients": 25,
+          "calls_per_client": 20,
+          "calls": 500,
+          "errors": 0,
+          "mean_ms": 16.036,
+          "stdev_ms": 3.087,
+          "min_ms": 7.424,
+          "p50_ms": 15.662,
+          "p95_ms": 21.378,
+          "p99_ms": 24.435,
+          "max_ms": 30.641,
+          "wall_time_s": 0.351,
+          "throughput_rps": 1424.7
+        },
+        {
+          "instances": 4,
+          "clients": 50,
+          "calls_per_client": 20,
+          "calls": 1000,
+          "errors": 0,
+          "mean_ms": 31.51,
+          "stdev_ms": 5.807,
+          "min_ms": 12.446,
+          "p50_ms": 31.253,
+          "p95_ms": 40.707,
+          "p99_ms": 45.713,
+          "max_ms": 51.111,
+          "wall_time_s": 0.675,
+          "throughput_rps": 1482.4
+        }
+      ]
+    }
+  }
+}

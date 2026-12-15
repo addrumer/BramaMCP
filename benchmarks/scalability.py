@@ -2,11 +2,13 @@
 
 Skrypt sam uruchamia całe środowisko (bez Dockera). Dwa eksperymenty:
 
-1. servers - liczba serwerów MCP za bramą (domyślnie 1, 2, 5, 10, 20).
+1. servers - liczba serwerów MCP za bramą (domyślnie 1, 5, 10, 20, 30, 50).
    Uruchamia serwery matematyczne (Streamable HTTP, osobne procesy) i bramę z jednym z nich, a kolejne
    serwery dodaje w trakcie działania bramy przez API administracyjne. Dla każdej liczby serwerów mierzy:
-   - tools/list: brama odpytuje równolegle wszystkie serwery i scala listy narzędzi,
+   - tools/list: brama scala listy narzędzi wszystkich serwerów,
    - tools/call: wywołanie narzędzia jednego serwera (routing nie powinien zależeć od liczby serwerów).
+   Pomiar wykonywany jest dwa razy: z pamięcią podręczną list narzędzi i bez niej
+   (GATEWAY_TOOLS_CACHE_TTL=0, brama odpytuje wtedy wszystkie serwery przy każdym listowaniu).
 
 2. clients - liczba jednoczesnych klientów (domyślnie 1, 5, 10, 25, 50) i liczba instancji bramy
    (domyślnie 1, 2, 4). Każda instancja bramy ma własny serwer stdio (proces potomny w puli sesji),
@@ -14,7 +16,8 @@ Skrypt sam uruchamia całe środowisko (bez Dockera). Dwa eksperymenty:
    rozdzielałby połączenia load balancer. Mierzy opóźnienie wywołania i przepustowość. Obciążenie
    generuje kilka procesów naraz (--load-processes), żeby sam generator nie ograniczał wyniku.
 
-Klient łączy się z bramą przez Streamable HTTP (/mcp). Wynik: benchmarks/results/scalability_<label>.json,
+Klient łączy się z bramą przez Streamable HTTP (/mcp), wersja protokołu zależy od --protocol (domyślnie
+auto, czyli 2026-07-28, także między bramą a serwerami). Wynik: benchmarks/results/scalability_<label>.json,
 wykresy: python benchmarks/plot_scalability.py
 
 Uruchomienie (z katalogu głównego repozytorium):
@@ -72,7 +75,7 @@ def processes():
 
 
 @contextmanager
-def gateway_environment(servers: dict):
+def gateway_environment(servers: dict, extra_env: dict | None = None):
     """Plik konfiguracyjny bramy i zmienne środowiskowe z kluczami (losowymi dla każdego pomiaru)."""
     keys = {"admin": secrets.token_urlsafe(32), "client": secrets.token_urlsafe(32)}
     config = {
@@ -83,7 +86,7 @@ def gateway_environment(servers: dict):
     yaml.safe_dump(config, config_file)
     config_file.close()
     env = {**os.environ, "GATEWAY_CONFIG_PATH": config_file.name,
-           "GATEWAY_ADMIN_KEY": keys["admin"], CLIENT_KEY_ENV: keys["client"]}
+           "GATEWAY_ADMIN_KEY": keys["admin"], CLIENT_KEY_ENV: keys["client"], **(extra_env or {})}
     try:
         yield env, keys
     finally:
@@ -95,10 +98,10 @@ def gateway_command(port: int) -> list[str]:
     return [sys.executable, "-m", "uvicorn", "gateway.main:app", "--port", str(port), "--log-level", "warning"]
 
 
-def gateway_target(port: int, client_key: str) -> ServerConfig:
+def gateway_target(port: int, client_key: str, protocol: str = "auto") -> ServerConfig:
     """Połączenie klienta z bramą przez bezstanowy endpoint Streamable HTTP."""
     return ServerConfig(transport="streamable_http", url=f"http://127.0.0.1:{port}/mcp",
-                        headers={"Authorization": f"Bearer {client_key}"})
+                        headers={"Authorization": f"Bearer {client_key}"}, protocol=protocol)
 
 
 # --- Eksperyment 1: liczba serwerów ---
@@ -118,64 +121,82 @@ async def run_lists(session, expected_tools: int, count: int, latencies: list[fl
     return errors
 
 
+# Warianty eksperymentu 1: czas ważności list narzędzi w pamięci podręcznej bramy (0 = wyłączona)
+CACHE_VARIANTS = {"cache": "30", "no_cache": "0"}
+
+
+async def measure_server_counts(counts: list[int], servers: dict, gateway_port: int, keys: dict, args) -> list:
+    """Dodaje kolejne serwery przez API i dla każdej ich liczby mierzy tools/list i tools/call."""
+    names = list(servers)
+    results = []
+    admin_headers = {"Authorization": f"Bearer {keys['admin']}"}
+    async with httpx2.AsyncClient(headers=admin_headers) as admin, \
+            open_session(gateway_target(gateway_port, keys["client"], args.protocol)) as session:
+        registered = 1
+        for count in counts:
+            # Kolejne serwery dodawane w trakcie działania bramy, bez restartu
+            while registered < count:
+                name = names[registered]
+                response = await admin.post(f"http://127.0.0.1:{gateway_port}/api/servers",
+                                            json={"name": name, **servers[name]})
+                response.raise_for_status()
+                registered += 1
+
+            # Rozgrzewka otwiera sesje z nowo dodanymi serwerami (pula sesji)
+            await run_lists(session, count, args.warmup, [])
+            latencies = []
+            errors = await run_lists(session, count, args.calls, latencies)
+            list_stats = summarize(latencies, errors)
+
+            await run_calls(session, "s01__calculate", args.warmup, [])
+            latencies = []
+            errors = await run_calls(session, "s01__calculate", args.calls, latencies)
+            call_stats = summarize(latencies, errors)
+
+            print(f"    serwery: {count:3d}   tools/list p50 = {list_stats['p50_ms']:7.2f} ms   "
+                  f"tools/call p50 = {call_stats['p50_ms']:6.2f} ms"
+                  + (f"   BŁĘDY: {list_stats['errors'] + call_stats['errors']}"
+                     if list_stats["errors"] or call_stats["errors"] else ""), flush=True)
+            results.append({"servers": count, "tools_list": list_stats, "tools_call": call_stats})
+    return results
+
+
 async def experiment_servers(args) -> dict:
     counts = sorted(args.server_counts)
     ports = [free_port() for _ in range(counts[-1])]
     servers = {
-        f"s{i:02d}": {"transport": "streamable_http", "url": f"http://127.0.0.1:{port}/mcp"}
+        f"s{i:02d}": {"transport": "streamable_http", "url": f"http://127.0.0.1:{port}/mcp",
+                      "protocol": args.protocol}
         for i, port in enumerate(ports, start=1)
     }
-    names = list(servers)
+    first = next(iter(servers))
 
-    with processes() as start, gateway_environment({names[0]: servers[names[0]]}) as (env, keys):
+    with processes() as start:
         print(f"  uruchamianie {len(ports)} serwerów MCP...", flush=True)
         for port in ports:
             start([sys.executable, *MATH_SERVER, "--transport", "streamable-http", "--port", str(port)])
         for port in ports:
-            wait_for_port(port, timeout=90)
-        gateway_port = free_port()
-        start(gateway_command(gateway_port), env=env)
-        wait_for_port(gateway_port)
+            wait_for_port(port, timeout=120)
 
         # Punkt odniesienia: tools/list bezpośrednio do jednego serwera, bez bramy
-        async with open_session(ServerConfig(**servers[names[0]])) as direct:
+        async with open_session(ServerConfig(**servers[first])) as direct:
             await run_lists(direct, 1, args.warmup, [])
             latencies: list[float] = []
             errors = await run_lists(direct, 1, args.calls, latencies)
             direct_list = summarize(latencies, errors)
 
-        results = []
-        admin_headers = {"Authorization": f"Bearer {keys['admin']}"}
-        async with httpx2.AsyncClient(headers=admin_headers) as admin, \
-                open_session(gateway_target(gateway_port, keys["client"])) as session:
-            registered = 1
-            for count in counts:
-                # Kolejne serwery dodawane w trakcie działania bramy, bez restartu
-                while registered < count:
-                    name = names[registered]
-                    response = await admin.post(f"http://127.0.0.1:{gateway_port}/api/servers",
-                                                json={"name": name, **servers[name]})
-                    response.raise_for_status()
-                    registered += 1
+        variants = {}
+        for variant in args.cache_variants:
+            print(f"  wariant: {variant} (GATEWAY_TOOLS_CACHE_TTL={CACHE_VARIANTS[variant]})", flush=True)
+            # Nowa instancja bramy na każdy wariant - zaczyna z jednym serwerem i pustą pamięcią
+            with processes() as start_gateway, gateway_environment(
+                    {first: servers[first]}, {"GATEWAY_TOOLS_CACHE_TTL": CACHE_VARIANTS[variant]}) as (env, keys):
+                gateway_port = free_port()
+                start_gateway(gateway_command(gateway_port), env=env)
+                wait_for_port(gateway_port)
+                variants[variant] = {"points": await measure_server_counts(counts, servers, gateway_port, keys, args)}
 
-                # Rozgrzewka otwiera sesje z nowo dodanymi serwerami (pula sesji)
-                await run_lists(session, count, args.warmup, [])
-                latencies = []
-                errors = await run_lists(session, count, args.calls, latencies)
-                list_stats = summarize(latencies, errors)
-
-                await run_calls(session, "s01__calculate", args.warmup, [])
-                latencies = []
-                errors = await run_calls(session, "s01__calculate", args.calls, latencies)
-                call_stats = summarize(latencies, errors)
-
-                print(f"  serwery: {count:3d}   tools/list p50 = {list_stats['p50_ms']:7.2f} ms   "
-                      f"tools/call p50 = {call_stats['p50_ms']:6.2f} ms"
-                      + (f"   BŁĘDY: {list_stats['errors'] + call_stats['errors']}"
-                         if list_stats["errors"] or call_stats["errors"] else ""))
-                results.append({"servers": count, "tools_list": list_stats, "tools_call": call_stats})
-
-    return {"direct_tools_list": direct_list, "points": results}
+    return {"direct_tools_list": direct_list, "variants": variants}
 
 
 # --- Eksperyment 2: liczba klientów i instancji bramy ---
@@ -241,7 +262,8 @@ def measure_clients(targets: list[ServerConfig], clients: int, calls_per_client:
 
 def experiment_clients(args) -> dict:
     stdio_server = {"transport": "stdio", "command": "python",
-                    "args": [*MATH_SERVER, "--transport", "stdio"], "cwd": str(REPO_ROOT)}
+                    "args": [*MATH_SERVER, "--transport", "stdio"], "cwd": str(REPO_ROOT),
+                    "protocol": args.protocol}
     results = []
     for instances in sorted(args.instances):
         with processes() as start, gateway_environment({"math": stdio_server}) as (env, keys):
@@ -250,7 +272,7 @@ def experiment_clients(args) -> dict:
                 start(gateway_command(port), env=env)
             for port in ports:
                 wait_for_port(port)
-            targets = [gateway_target(port, keys["client"]) for port in ports]
+            targets = [gateway_target(port, keys["client"], args.protocol) for port in ports]
 
             for clients in sorted(args.client_counts):
                 # Co najmniej --min-calls pomiarów, także przy małej liczbie klientów
@@ -267,7 +289,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--label", default="wynik", help="nazwa pomiaru (część nazwy pliku)")
     parser.add_argument("--experiments", nargs="+", choices=["servers", "clients"], default=["servers", "clients"])
-    parser.add_argument("--server-counts", nargs="+", type=int, default=[1, 2, 5, 10, 20])
+    parser.add_argument("--server-counts", nargs="+", type=int, default=[1, 5, 10, 20, 30, 50])
+    parser.add_argument("--cache-variants", nargs="+", choices=list(CACHE_VARIANTS), default=list(CACHE_VARIANTS),
+                        help="eksperyment servers: z pamięcią podręczną list narzędzi i/lub bez niej")
+    parser.add_argument("--protocol", choices=["auto", "legacy"], default="auto",
+                        help="uzgadnianie wersji MCP we wszystkich połączeniach: auto (2026-07-28) "
+                             "albo legacy (initialize, 2025-11-25)")
     parser.add_argument("--client-counts", nargs="+", type=int, default=[1, 5, 10, 25, 50])
     parser.add_argument("--instances", nargs="+", type=int, default=[1, 2, 4], help="liczby instancji bramy")
     parser.add_argument("--calls", type=int, default=100, help="liczba pomiarów na punkt w eksperymencie servers")

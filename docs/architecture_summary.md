@@ -56,7 +56,7 @@ Pula utrzymuje jedną trwałą sesję na serwer, współdzieloną przez wszystki
 
 Po wprowadzeniu puli narzut spadł do ok. 3,7 ms dla wszystkich transportów.
 
-**Pamięć podręczna list narzędzi.** Brama zapamiętuje listę narzędzi każdego serwera na 30 s, a nieudane pobranie na 10 s. Powody są dwa. Bez niej czas `tools/list` rósł liniowo z liczbą serwerów (ok. 2,3 ms na serwer). Do tego w wersji 2026-07-28 SDK przy każdym `tools/call` przez Streamable HTTP wywołuje handler `tools/list` bramy, żeby sprawdzić nagłówki `Mcp-Param-*` względem schematu narzędzia. Bez pamięci podręcznej każde wywołanie narzędzia odpytywałoby wszystkie serwery. Pomiar wykazał wtedy narzut ok. 12 ms zamiast ok. 4 ms przy trzech serwerach. To wewnętrzne listowanie nie zużywa też limitu żądań klienta. Brama rozpoznaje je po nagłówku `Mcp-Method`, któremu ufa tylko tam, gdzie SDK sprawdza jego zgodność z treścią żądania (`/mcp`, wersja 2026-07-28). Wpis dotyczy konkretnej konfiguracji serwera, a równoczesne listowania czekają na jedno pobranie.
+**Pamięć podręczna list narzędzi.** Brama zapamiętuje listę narzędzi każdego serwera na 30 s, a nieudane pobranie na 10 s. Powody są dwa. Bez niej czas `tools/list` rośnie liniowo z liczbą serwerów (ok. 0,9 ms na serwer; przy 50 serwerach 48 ms zamiast 3,1 ms). Do tego w wersji 2026-07-28 SDK przy każdym `tools/call` przez Streamable HTTP wywołuje handler `tools/list` bramy, żeby sprawdzić nagłówki `Mcp-Param-*` względem schematu narzędzia. Bez pamięci podręcznej każde wywołanie narzędzia odpytywałoby wszystkie serwery. Pomiar wykazał wtedy narzut ok. 12 ms zamiast ok. 4 ms przy trzech serwerach. To wewnętrzne listowanie nie zużywa też limitu żądań klienta. Brama rozpoznaje je po nagłówku `Mcp-Method`, któremu ufa tylko tam, gdzie SDK sprawdza jego zgodność z treścią żądania (`/mcp`, wersja 2026-07-28). Wpis dotyczy konkretnej konfiguracji serwera, a równoczesne listowania czekają na jedno pobranie.
 
 ## 5. Odporność na awarie serwerów
 
@@ -85,8 +85,9 @@ Po wprowadzeniu puli narzut spadł do ok. 3,7 ms dla wszystkich transportów.
 Skrypty w `benchmarks/` same uruchamiają środowisko i zapisują wyniki w JSON oraz wykresy PNG.
 
 - **Narzut bramy** (`overhead.py`): ok. 3–4 ms na wywołanie przy jednym kliencie, niezależnie od transportu; tryb bezstanowy `/mcp` nie zwiększa narzutu względem SSE.
-- **Liczba serwerów** (`scalability.py`): czas wywołania narzędzia stały (~8 ms przy 1–20 serwerach), czas listowania rośnie liniowo o ok. 2,3 ms na serwer, bo odpowiedzi wszystkich serwerów są przetwarzane w jednej pętli zdarzeń bramy.
-- **Skalowanie poziome:** przy 50 klientach 1, 2 i 4 instancje bramy dają 510, 978 i 1482 wywołań/s (1,9× i 2,9×).
+- **Wersja protokołu** (`overhead.py --protocol`): z pamięcią podręczną list narzędzi narzut w wersjach 2025-11-25 i 2026-07-28 jest taki sam (ok. 4–5 ms). Bez niej klienci 2026-07-28 płacili ok. 12 ms.
+- **Liczba serwerów** (`scalability.py`, 1–50 serwerów): z pamięcią podręczną przy 50 serwerach `tools/list` trwa 3,1 ms, a `tools/call` 4,7 ms (1,5 i 4,0 ms przy jednym serwerze). Bez niej oba rosną liniowo o ok. 0,9 ms na serwer (48 i 47 ms przy 50), bo odpowiedzi wszystkich serwerów są przetwarzane w jednej pętli zdarzeń bramy, a w wersji 2026-07-28 SDK pobiera listę przed każdym wywołaniem.
+- **Skalowanie poziome:** maksymalna przepustowość 1, 2 i 4 instancji bramy to 916, 1642 i 2548 wywołań/s (1,8× i 2,8×; w wersji 2025-11-25 1,6× i 2,6×). Wszystkie procesy działały na jednym komputerze. Wartości bezwzględne silnie zależą od obciążenia maszyny innymi programami: przy otwartej przeglądarce jedna instancja dawała ok. 290 wywołań/s, a ponowny pomiar starszego kodu potwierdził, że różnice nie wynikają ze zmian w bramie.
 
 ## 9. Ograniczenia i możliwy rozwój
 

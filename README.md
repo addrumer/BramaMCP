@@ -340,26 +340,35 @@ python benchmarks/scalability.py --label wynik    # wynik w benchmarks/results/s
 python benchmarks/plot_scalability.py             # wykresy PNG (300 DPI) i tabele Markdown
 ```
 
-**Eksperyment 1: liczba serwerów MCP.** Brama startuje z jednym serwerem, a kolejne (do 20, Streamable HTTP) są dodawane w trakcie działania przez API administracyjne. Mediana ze 100 żądań:
+Opcja `--protocol` wybiera wersję protokołu we wszystkich połączeniach (domyślnie `auto`, czyli 2026-07-28).
 
-| Serwery MCP | tools/list | tools/call |
-|---|---|---|
-| 1 | 7,2 ms | 7,6 ms |
-| 2 | 9,7 ms | 7,3 ms |
-| 5 | 16 ms | 7,3 ms |
-| 10 | 28 ms | 8,4 ms |
-| 20 | 52 ms | 8,4 ms |
+**Eksperyment 1: liczba serwerów MCP.** Brama startuje z jednym serwerem, a kolejne (do 50, Streamable HTTP) są dodawane w trakcie działania przez API administracyjne. Pomiar wykonano dwa razy, za każdym razem na nowej instancji bramy: z pamięcią podręczną list narzędzi i bez niej (`GATEWAY_TOOLS_CACHE_TTL=0`). Protokół 2026-07-28, mediana ze 100 żądań:
 
-Czas wywołania narzędzia nie zależy od liczby serwerów: routing to wyszukanie serwera po prefiksie nazwy. Bez pamięci podręcznej (pomiar sprzed jej dodania) czas listowania rośnie liniowo, o około 2,3 ms na serwer. Serwery są odpytywane równolegle, więc nie wynika to z czekania na nie po kolei, lecz z pracy procesora bramy: odpowiedź każdego serwera jest przetwarzana (parsowanie, walidacja, zmiana nazw narzędzi) w jednej pętli zdarzeń. Ten wynik był jednym z powodów dodania pamięci podręcznej list narzędzi.
+| Serwery MCP | tools/list z pamięcią podręczną | tools/list bez pamięci podręcznej | tools/call z pamięcią podręczną | tools/call bez pamięci podręcznej |
+|---|---|---|---|---|
+| 1 | 1,5 ms | 3,1 ms | 4,0 ms | 5,6 ms |
+| 5 | 1,5 ms | 6,4 ms | 3,5 ms | 8,9 ms |
+| 10 | 1,7 ms | 11 ms | 4,5 ms | 13 ms |
+| 20 | 2,2 ms | 19 ms | 4,1 ms | 21 ms |
+| 30 | 2,6 ms | 26 ms | 4,4 ms | 31 ms |
+| 50 | 3,1 ms | 48 ms | 4,7 ms | 47 ms |
 
-**Eksperyment 2: liczba klientów i instancji bramy.** Klienci łączą się przez bezstanowy endpoint `/mcp` i są przydzielani do instancji bramy po kolei, jak przez load balancer. Każda instancja ma własny serwer stdio. Obciążenie generuje 8 procesów naraz, bo pojedynczy proces Pythona nie wysyła więcej niż ok. 600 wywołań/s i sam ograniczałby wynik.
+tools/list bezpośrednio do jednego serwera, bez bramy: 1,5 ms (mediana).
 
-| Instancje bramy | Przepustowość (50 klientów) | Opóźnienie p50 (50 klientów) |
-|---|---|---|
-| 1 | 510 wywołań/s | 95 ms |
-| 2 | 978 wywołań/s (1,9×) | 49 ms |
-| 4 | 1482 wywołań/s (2,9×) | 31 ms |
+Bez pamięci podręcznej czas listowania rośnie liniowo, o ok. 0,9 ms na serwer. Serwery są odpytywane równolegle, więc nie wynika to z czekania na nie po kolei, lecz z pracy procesora bramy: odpowiedź każdego serwera jest przetwarzana (parsowanie, walidacja, zmiana nazw narzędzi) w jednej pętli zdarzeń. W wersji 2026-07-28 ten sam koszt obciąża każde wywołanie narzędzia, bo SDK przed wywołaniem pobiera listę narzędzi bramy (zob. „Wersje protokołu MCP”). Dlatego bez pamięci podręcznej tools/call przy 50 serwerach trwa 47 ms.
 
-Jedna instancja osiąga maksymalną przepustowość (ok. 520 wywołań/s) już przy 5 klientach. Dalszy wzrost liczby klientów wydłuża tylko kolejkę, więc opóźnienie rośnie liniowo. Dodanie instancji zwiększa przepustowość niemal proporcjonalnie (2 instancje) i dalej znacząco (4 instancje). Wzrost mniejszy niż 4× wynika z tego, że wszystkie procesy (instancje bramy, serwery i generator obciążenia) współdzielą procesor jednego komputera.
+Z pamięcią podręczną brama nie odpytuje serwerów, tylko scala zapamiętane listy. Przy 50 serwerach tools/list trwa 3,1 ms, a tools/call 4,7 ms, wobec 1,5 i 4,0 ms przy jednym serwerze. Niewielki wzrost wynika ze składania listy 50 narzędzi przy każdym żądaniu. Samo przekazanie wywołania nie zależy od liczby serwerów, bo routing to wyszukanie serwera po prefiksie nazwy. Założenie projektowe 10–50 serwerów jest więc spełnione z zapasem.
 
-Wykresy: `benchmarks/results/scalability_wynik_servers.png`, `benchmarks/results/scalability_wynik_clients.png`.
+**Eksperyment 2: liczba klientów i instancji bramy.** Klienci łączą się przez bezstanowy endpoint `/mcp` i są przydzielani do instancji bramy po kolei, jak przez load balancer. Każda instancja ma własny serwer stdio. Obciążenie generuje 8 procesów naraz, bo pojedynczy proces Pythona nie wysyła więcej niż ok. 600 wywołań/s i sam ograniczałby wynik. Pomiary w obu wersjach protokołu wykonano bezpośrednio po sobie:
+
+| Instancje bramy | Maks. przepustowość: 2026-07-28 | Maks. przepustowość: 2025-11-25 | Opóźnienie p50 przy 50 klientach: 2026-07-28 | Opóźnienie p50 przy 50 klientach: 2025-11-25 |
+|---|---|---|---|---|
+| 1 | 916 wywołań/s | 954 wywołań/s | 57 ms | 70 ms |
+| 2 | 1642 wywołań/s (1,8×) | 1566 wywołań/s (1,6×) | 28 ms | 30 ms |
+| 4 | 2548 wywołań/s (2,8×) | 2462 wywołań/s (2,6×) | 18 ms | 16 ms |
+
+Jedna instancja osiąga maksymalną przepustowość (ok. 900–950 wywołań/s) już przy 5–10 klientach. Dalszy wzrost liczby klientów wydłuża tylko kolejkę, więc opóźnienie rośnie liniowo. Dwie instancje dają 1,6–1,8× więcej, a cztery 2,6–2,8×. Wzrost jest mniejszy niż proporcjonalny, bo wszystkie procesy współdzielą procesor jednego komputera: instancje bramy, serwery stdio i 8 procesów generujących obciążenie. Wersja protokołu nie wpływa na skalowanie: różnice między wersjami mieszczą się w rozrzucie pomiaru. Wyjątkiem jest pojedynczy punkt (jedna instancja, 50 klientów, wersja 2025-11-25: 666 wywołań/s wobec 914 przy 25 klientach).
+
+Wartości bezwzględne silnie zależą od obciążenia komputera innymi programami. Ten sam eksperyment przy otwartej przeglądarce dał dla jednej instancji ok. 290 wywołań/s, a pomiar z 10 grudnia 2026 (`benchmarks/results/scalability_bez_pamieci_2025.json`) ok. 510. Kod z 10 grudnia, zmierzony przy otwartej przeglądarce na przemian z obecnym, dał przy 50 klientach i jednej instancji te same ok. 270 wywołań/s co kod obecny. Różnice wynikają więc z obciążenia maszyny, nie ze zmian w bramie. Tabele powyżej pochodzą z pomiaru po zamknięciu zbędnych programów. Porównywać należy wyniki w obrębie jednego pomiaru.
+
+Wykresy: `benchmarks/results/scalability_wynik_servers.png`, `benchmarks/results/scalability_wynik_clients.png` (wersja 2026-07-28) i `benchmarks/results/scalability_wynik_2025_clients.png` (wersja 2025-11-25).
