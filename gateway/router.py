@@ -119,6 +119,7 @@ async def call_tool_handler(context, params: CallToolRequestParams) -> CallToolR
     # "unauthorized", "rate_limited", "denied", "invalid_name", "unknown_server", "timeout", "error"
     status = "error"
     unexpected_error = None  # nieoczekiwany wyjątek - do logu trafi jego pełny ślad stosu
+    forwarded = False  # czy wywołanie przeszło kontrole bramy i zostało skierowane do serwera
     try:
         # Kontrola dostępu przed jakimkolwiek routingiem: klient bez uprawnień nie może
         # nawet sprawdzić, czy dany serwer istnieje. Filtrowanie listy narzędzi nie wystarcza,
@@ -145,6 +146,7 @@ async def call_tool_handler(context, params: CallToolRequestParams) -> CallToolR
         if not server_config:
             raise ToolRoutingError(f"Server not found in registry: {server_name}", status="unknown_server")
 
+        forwarded = True
         # Twardy limit 10s na realizację narzędzia w backendzie (ochrona przed zawieszeniem)
         async with asyncio.timeout(10.0):
             # Wywołujemy narzędzie z oryginalną (nieprefiksowaną) nazwą przez sesję z puli -
@@ -173,8 +175,14 @@ async def call_tool_handler(context, params: CallToolRequestParams) -> CallToolR
         )
     finally:
         latency_ms = elapsed_ms(start_time)
-        # Metryka czasu odpowiedzi - rejestrowana zawsze, także przy błędzie
-        metrics_registry.record_call(latency_ms, error=status not in ("ok", "tool_error"))
+        # Metryki rejestrowane zawsze, także przy błędzie. Serwer i narzędzie podajemy tylko dla
+        # wywołań skierowanych do serwera z rejestru - nazwy odrzuconych wywołań pochodzą od klienta
+        metrics_registry.record_call(
+            status, latency_ms,
+            client=client.name if client else None,
+            server=server_name if forwarded else None,
+            tool=name if forwarded else None,
+        )
         # Wpis w logu: kto, jakie narzędzie, z jakim wynikiem i w jakim czasie.
         # Argumenty są maskowane (hasła, tokeny, e-maile), a treść wyniku narzędzia nie jest zapisywana.
         if status in ("ok", "tool_error"):

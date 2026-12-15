@@ -178,6 +178,30 @@ Przy nieoczekiwanym błędzie klient dostaje ogólny komunikat z identyfikatorem
 
 Poziom szczegółowości logów ustawia zmienna `GATEWAY_LOG_LEVEL` (domyślnie `INFO`; `WARNING` zostawia tylko odmowy i błędy).
 
+### Metryki (`/api/metrics`)
+
+Endpoint (klucz administratora) zwraca metryki wywołań narzędzi w czterech przekrojach: łącznie (`total`), per klient (`clients`), per serwer (`servers`) i per narzędzie (`tools`). Dla każdego jest liczba wywołań, liczba błędów bramy i ich odsetek, podział na statusy (te same co w logu `tool_call`) oraz opóźnienia. Skrócony przykład:
+
+```json
+{
+  "latency_window": 1000,
+  "total": {"calls": 6, "errors": 1, "error_rate": 0.1667,
+            "statuses": {"ok": 4, "tool_error": 1, "unknown_server": 1},
+            "latency_ms": {"samples": 5, "avg": 262.334, "p50": 1.85, "p95": 1304.79, "p99": 1304.79, "max": 1304.79}},
+  "clients": {"benchmark": {"calls": 6, "...": "..."}},
+  "servers": {"math": {"calls": 5, "errors": 0, "statuses": {"ok": 4, "tool_error": 1}, "...": "..."}},
+  "tools": {"math__calculate": {"calls": 4, "...": "..."}, "math__nope": {"calls": 1, "...": "..."}}
+}
+```
+
+(`max` 1305 ms to pierwsze wywołanie, przy którym brama uruchamiała proces serwera stdio.)
+
+Zasady liczenia:
+- `errors` to błędy po stronie bramy lub połączenia (odmowy, limit, przekroczony czas, niedostępny serwer). `tool_error`, czyli błąd zgłoszony przez samo narzędzie, nie jest błędem bramy, ale widać go w `statuses`,
+- wywołania odrzucone przed skierowaniem do serwera (brak uprawnień, limit, nieznany serwer, błędna nazwa) liczą się w `total` i `clients`, ale nie tworzą wpisów w `servers` i `tools`, bo ich nazwy pochodzą od klienta. Ich czas nie trafia do rozkładu opóźnień, żeby nie zaniżać percentyli,
+- percentyle liczone są z ostatnich 1000 wywołań danego przekroju, a liczniki od startu bramy, więc pamięć zajmowana przez metryki nie rośnie z czasem działania,
+- jeden przekrój może mieć najwyżej 200 kluczy; wywołania kolejnych nazw narzędzi są sumowane pod kluczem `_other`, co chroni przed zapełnieniem pamięci wymyślonymi nazwami.
+
 ## Testy Jednostkowe (Pytest)
 
 Aby uruchomić testy integracyjne i routingu z użyciem asynchronicznego klienta TestClient:

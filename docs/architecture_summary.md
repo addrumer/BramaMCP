@@ -74,7 +74,7 @@ Po wprowadzeniu puli narzut spadł do ok. 3,7 ms dla wszystkich transportów.
 - Każde wywołanie narzędzia daje dokładnie jeden wpis `tool_call` w logu JSON: identyfikator żądania, klient, narzędzie, serwer, wynik (`status`), czas i argumenty.
 - Argumenty są maskowane (wartości pól o wrażliwych nazwach, tokeny Bearer/JWT, adresy e-mail, obcinanie długich tekstów); treść wyników narzędzi i klucze nie są logowane.
 - Logowane są też: listowanie narzędzi, nieudane uwierzytelnienia, zmiany konfiguracji przez API oraz nawiązanie i zerwanie sesji z serwerami.
-- `/api/metrics` udostępnia liczbę wywołań, błędy, średnie opóźnienie i percentyle (p50, p95, p99).
+- `/api/metrics` udostępnia metryki łącznie oraz per klient, serwer i narzędzie: liczbę wywołań, błędy według przyczyny i percentyle opóźnień (p50, p95, p99). Percentyle liczone są z okna ostatnich 1000 wywołań, a liczba kluczy jest ograniczona, więc pamięć metryk nie rośnie z czasem działania ani z liczbą nazw narzędzi wymyślonych przez klientów.
 
 ## 8. Wydajność i skalowalność (wyniki pomiarów)
 
@@ -90,4 +90,4 @@ Skrypty w `benchmarks/` same uruchamiają środowisko i zapisują wyniki w JSON 
 - Rejestr serwerów i metryki są przechowywane w pamięci i nie przetrwają restartu.
 - Brama przekazuje narzędzia (`tools/*`); zasoby (`resources/*`) i prompty (`prompts/*`) MCP nie są agregowane.
 - Listy narzędzi mogłyby być przechowywane w pamięci podręcznej i odświeżane po powiadomieniu `notifications/tools/list_changed`, co uniezależniłoby czas listowania od liczby serwerów.
-- Metryki są łączne dla całej bramy; podział na serwery i narzędzia ułatwiłby diagnozę.
+- Metryki są udostępniane w formacie JSON; eksport w formacie Prometheus/OpenTelemetry pozwoliłby podłączyć gotowe narzędzia do wykresów i alertów.

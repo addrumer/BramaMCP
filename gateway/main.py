@@ -131,7 +131,8 @@ metrics_router = APIRouter(prefix="/api/metrics", dependencies=[Depends(verify_a
 
 @metrics_router.get("")
 async def get_metrics():
-    """Zwraca metryki wydajnościowe (opóźnienia p50/p95, liczbę zapytań i błędy)."""
+    """Zwraca metryki wywołań narzędzi: łącznie oraz per klient, serwer i narzędzie
+    (liczba wywołań, błędy według przyczyny, opóźnienia p50/p95/p99 z ostatnich wywołań)."""
     return metrics_registry.get_stats()
 
 app.include_router(admin_router)
