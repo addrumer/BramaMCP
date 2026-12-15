@@ -38,6 +38,8 @@ Brama udostępnia klientom MCP (asystentom AI) dwa transporty z tymi samymi narz
 
 Endpoint `/mcp` działa w trybie **bezstanowym**: brama nie przechowuje sesji klientów, a każde żądanie HTTP jest samodzielnie uwierzytelniane i obsługiwane niezależnie od poprzednich. Odpowiedzi są zwykłym JSON-em. Dzięki temu kolejne żądania jednego klienta mogą trafiać do różnych instancji bramy, więc kilka instancji można postawić za zwykłym load balancerem, bez przyklejania klienta do instancji (sticky sessions). Przy SSE klient jest związany z jedną instancją przez cały czas trwania połączenia.
 
+Brama nie szyfruje połączeń: nasłuchuje przez zwykłe HTTP, a klucze API są przesyłane w nagłówku `Authorization`. Poza komputerem lokalnym trzeba ją więc uruchomić za reverse proxy albo load balancerem z HTTPS (np. nginx, Traefik), który i tak jest potrzebny przy kilku instancjach.
+
 Przykład klienta w Pythonie (SDK MCP):
 ```python
 import httpx2
@@ -116,6 +118,8 @@ servers:
 ```
 
 Nazwa serwera może zawierać litery, cyfry, `-` i pojedyncze `_` (podwójne `__` oddziela prefiks od nazwy narzędzia).
+
+Serwer stdio nie dziedziczy środowiska bramy. Dostaje tylko bezpieczny podzbiór zmiennych systemowych (np. `PATH` i katalog domowy) oraz zmienne podane w polu `env` swojego wpisu. Nie widzi więc kluczy API bramy ani innych jej zmiennych. Zapewnia to SDK MCP, a sprawdza test `test_stdio_server_does_not_see_gateway_secrets`. Proces serwera działa jednak z tymi samymi uprawnieniami systemowymi co brama: ten sam użytkownik, pliki i sieć. Serwer, któremu nie można w pełni zaufać, lepiej uruchomić w osobnym kontenerze i połączyć przez HTTP, tak jak serwery `weather` i `math` w `docker-compose.yml`.
 
 W konfiguracji demonstracyjnej brama udostępnia narzędzia:
 - `weather__get_weather(city: str)` – serwer pogodowy przez SSE,

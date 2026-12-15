@@ -70,7 +70,7 @@ Po wprowadzeniu puli narzut spadł do ok. 3,7 ms dla wszystkich transportów.
 - **Uwierzytelnienie:** każdy klient (asystent AI) ma własny klucz, a API administracyjne osobny klucz administratora. Klucze są wymagane do startu bramy, muszą być różne i są porównywane w stałym czasie (`hmac.compare_digest`).
 - **Zasada najmniejszych uprawnień:** każdy klient ma listę dozwolonych narzędzi (wzorce, np. `weather__*`). Uprawnienia są sprawdzane w dwóch miejscach: `tools/list` zwraca tylko dozwolone narzędzia, a `tools/call` sprawdza uprawnienie ponownie przed jakimkolwiek routingiem, bo klient może wywołać narzędzie po nazwie bez listowania. Odmowa nie zdradza, czy dany serwer istnieje.
 - **Izolacja sesji:** sesja SSE jest powiązana z klientem, który ją otworzył; inny klient nie może do niej pisać nawet ze znanym identyfikatorem.
-- **Izolacja serwerów:** serwery nie są dostępne dla klientów bezpośrednio, każdy ma osobną sesję, a dane uwierzytelniające do serwerów (nagłówki, zmienne środowiskowe) są ukrywane w `GET /api/servers`.
+- **Izolacja serwerów:** serwery nie są dostępne dla klientów bezpośrednio, każdy ma osobną sesję, a dane uwierzytelniające do serwerów (nagłówki, zmienne środowiskowe) są ukrywane w `GET /api/servers`. Serwer stdio nie dziedziczy środowiska bramy: dostaje tylko bezpieczne zmienne systemowe (np. `PATH`) i zmienne ze swojej konfiguracji, więc nie widzi kluczy API bramy (test `test_stdio_server_does_not_see_gateway_secrets`).
 - **Limity żądań:** token bucket na klienta; odrzucone z braku uprawnień wywołania też zużywają limit, co utrudnia masowe sondowanie nazw narzędzi.
 
 ## 7. Obserwowalność
@@ -93,6 +93,9 @@ Skrypty w `benchmarks/` same uruchamiają środowisko i zapisują wyniki w JSON 
 
 - Stan lokalny dla instancji: limity żądań, metryki i serwery dodane przez API dotyczą jednej instancji. Przy wielu instancjach wspólny limit wymagałby zewnętrznego magazynu (np. Redis), a źródłem prawdy o serwerach powinien być plik konfiguracyjny.
 - Rejestr serwerów i metryki są przechowywane w pamięci i nie przetrwają restartu.
+- Brama nie szyfruje połączeń (zwykłe HTTP). Poza komputerem lokalnym wymaga terminacji TLS przed sobą, np. w reverse proxy lub load balancerze, który i tak jest potrzebny przy wielu instancjach.
+- Uwierzytelnienie opiera się na stałych kluczach API przypisanych klientom, zgodnie z przyjętymi założeniami. Zmiana lub odwołanie klucza wymaga restartu bramy. Specyfikacja MCP przewiduje dla transportów HTTP autoryzację OAuth 2.1: tokeny o ograniczonym czasie ważności i zakresie, wydawane przez zewnętrzny serwer autoryzacji. Brama mogłaby weryfikować takie tokeny w miejscu kluczy, bez zmian w routingu i kontroli dostępu.
+- Serwery stdio działają jako procesy potomne bramy, z jej uprawnieniami systemowymi (użytkownik, pliki, sieć). Oddzielenie środowiska chroni klucze bramy, ale nie ogranicza dostępu procesu do plików. Pełną izolację daje uruchomienie serwera w osobnym kontenerze i połączenie przez HTTP, jak w przypadku serwerów `weather` i `math` w `docker-compose.yml`.
 - Brama przekazuje narzędzia (`tools/*`); zasoby (`resources/*`) i prompty (`prompts/*`) MCP nie są agregowane.
 - Lista narzędzi serwera odświeża się po upływie czasu ważności. Odświeżanie na powiadomienie `notifications/tools/list_changed` pokazywałoby nowe narzędzia od razu, a odświeżanie w tle (zwracanie poprzedniej listy w trakcie pobierania nowej) usunęłoby sporadyczne dłuższe listowania po wygaśnięciu wpisu.
 - Metryki są udostępniane w formacie JSON; eksport w formacie Prometheus/OpenTelemetry pozwoliłby podłączyć gotowe narzędzia do wykresów i alertów.

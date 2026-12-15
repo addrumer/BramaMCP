@@ -1,3 +1,4 @@
+import os
 import socket
 import subprocess
 import sys
@@ -286,3 +287,32 @@ async def test_unsupported_protocol_version_rejected(pool):
     status = pool.status("legacy")
     assert status["state"] == "disconnected"
     assert "Unsupported protocol version" in status["last_error"]
+
+
+# --- Izolacja serwerów stdio ---
+
+ENV_SERVER = str(REPO_ROOT / "tests" / "fixtures" / "env_server.py")
+GATEWAY_SECRETS = ["GATEWAY_ADMIN_KEY", "GATEWAY_API_KEY", "GATEWAY_WEATHER_BOT_KEY", "GATEWAY_CONFIG_PATH"]
+
+
+@pytest.mark.asyncio
+async def test_stdio_server_does_not_see_gateway_secrets(pool, monkeypatch):
+    """Serwer stdio nie dziedziczy środowiska bramy: dostaje tylko bezpieczne zmienne systemowe (np. PATH)
+    i zmienne z pola `env` swojej konfiguracji, a nie klucze API bramy ani inne jej zmienne."""
+    monkeypatch.setenv("GATEWAY_OTHER_SECRET", "nie-dla-serwerow")
+    assert all(name in os.environ for name in GATEWAY_SECRETS)  # ustawione w procesie bramy (conftest)
+
+    config = ServerConfig(transport="stdio", command="python", args=[ENV_SERVER], env={"ENV_SERVER_SETTING": "1"})
+    registry.add_server("envsrv", config)
+    try:
+        result = await call_tool_handler(
+            context_for(ASSISTANT), CallToolRequestParams(name="envsrv__env_names", arguments={})
+        )
+    finally:
+        registry.remove_server("envsrv")
+
+    assert not result.is_error
+    names = set(result.content[0].text.splitlines())
+    assert "ENV_SERVER_SETTING" in names
+    assert "PATH" in names
+    assert not names & {*GATEWAY_SECRETS, "GATEWAY_OTHER_SECRET"}
