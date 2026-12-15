@@ -10,6 +10,7 @@ from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
 from gateway.config import ServerConfig
 from gateway.main import app
 from gateway.registry import registry
+from gateway.transports import negotiate
 from tests.conftest import TEST_ADMIN_KEY, TEST_CLIENT_KEY, TEST_WEATHER_BOT_KEY, DirectSessions
 
 # Testy endpointu /mcp (Streamable HTTP dla klientów bramy) z prawdziwym klientem MCP z SDK.
@@ -20,11 +21,16 @@ GATEWAY_URL = "http://gateway/mcp"
 BACKEND_TOOLS = {"math": "calculate", "weather": "get_weather"}
 
 
+# Ile razy brama pobrała listę narzędzi z serwerów-atrap
+BACKEND_LISTS = {"count": 0}
+
+
 class BackendSession:
     def __init__(self, server: str):
         self.server = server
 
     async def list_tools(self):
+        BACKEND_LISTS["count"] += 1
         return ListToolsResult(tools=[Tool(name=BACKEND_TOOLS[self.server], input_schema={"type": "object"})])
 
     async def call_tool(self, name, arguments):
@@ -62,12 +68,16 @@ def http_client(key: str | None = None) -> httpx2.AsyncClient:
 
 
 @asynccontextmanager
-async def mcp_session(key: str):
-    """Sesja klienta MCP z SDK połączona z bramą przez Streamable HTTP."""
+async def mcp_session(key: str, protocol: str = "legacy"):
+    """Sesja klienta MCP z SDK połączona z bramą przez Streamable HTTP.
+
+    protocol="legacy": klient starszej generacji (initialize, do 2025-11-25),
+    protocol="auto": klient najnowszej generacji (server/discover, 2026-07-28).
+    """
     async with http_client(key) as http:
         async with streamable_http_client(GATEWAY_URL, http_client=http) as (read_stream, write_stream):
             async with ClientSession(read_stream, write_stream) as session:
-                await session.initialize()
+                await negotiate(session, protocol)
                 yield session
 
 
@@ -140,3 +150,39 @@ async def test_endpoint_unavailable_before_start():
     """Przed uruchomieniem cyklu życia aplikacji /mcp odpowiada 503 zamiast błędu serwera."""
     response = await post_jsonrpc(TEST_CLIENT_KEY, "tools/list")
     assert response.status_code == 503
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol, expected_version", [("legacy", "2025-11-25"), ("auto", "2026-07-28")])
+async def test_clients_of_both_protocol_generations(protocol, expected_version):
+    """Brama obsługuje klientów obu generacji protokołu MCP, z tymi samymi uprawnieniami."""
+    async with running_gateway(), mcp_session(TEST_WEATHER_BOT_KEY, protocol) as session:
+        assert session.protocol_version == expected_version
+        assert session.server_info.name == "MCP Gateway"
+        tools = await session.list_tools()
+        assert [t.name for t in tools.tools] == ["weather__get_weather"]
+        result = await session.call_tool("math__calculate", {"expression": "2+2"})
+        assert result.is_error
+        assert "Access denied" in result.content[0].text
+
+
+@pytest.mark.asyncio
+async def test_modern_client_call_costs_one_rate_limit_check_and_no_backend_listing():
+    """Klient 2026-07-28: SDK przy każdym tools/call wywołuje handler tools/list bramy (sprawdzenie
+    nagłówków względem schematu). To nie może zużywać limitu klienta ani odpytywać serwerów za każdym razem."""
+    checks = []
+
+    def counting_check(client_name, limit):
+        checks.append(client_name)
+        return 0
+
+    BACKEND_LISTS["count"] = 0
+    with patch("gateway.router.rate_limiter.check", counting_check):
+        async with running_gateway(), mcp_session(TEST_CLIENT_KEY, "auto") as session:
+            await session.list_tools()
+            for _ in range(5):
+                result = await session.call_tool("math__calculate", {"expression": "2+2"})
+                assert not result.is_error
+
+    assert len(checks) == 6  # 1 listowanie + 5 wywołań, bez wewnętrznych listowań SDK
+    assert BACKEND_LISTS["count"] == 2  # po jednym pobraniu listy z każdego z dwóch serwerów

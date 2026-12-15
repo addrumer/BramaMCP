@@ -3,6 +3,7 @@ import logging
 import time
 from mcp.server.lowlevel.server import Server
 from mcp.shared.exceptions import MCPError
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from mcp.types import (
     Tool,
     TextContent,
@@ -18,8 +19,15 @@ from gateway.rate_limit import rate_limiter
 from gateway.registry import registry
 from gateway.security import client_from_context
 from gateway.session_pool import session_pool
+from gateway.tool_cache import ToolCache
 
 gateway_server = Server("MCP Gateway")
+
+# Ścieżka bezstanowego endpointu Streamable HTTP dla klientów (rejestrowana w main.py)
+STREAMABLE_HTTP_PATH = "/mcp"
+
+# Listy narzędzi serwerów (gateway/tool_cache.py)
+tool_cache = ToolCache()
 
 # Błąd, którego treść można bezpiecznie pokazać klientowi.
 # Zawiera wyłącznie informacje podane przez samego klienta (np. nazwę narzędzia),
@@ -42,7 +50,8 @@ def elapsed_ms(start_time: float) -> float:
 
 # Pobiera listę narzędzi z pojedynczego serwera podrzędnego i dodaje prefiks przestrzeni nazw.
 # Dzięki temu unikamy kolizji nazw narzędzi pomiędzy różnymi serwerami backendowymi.
-async def get_server_tools(server_name: str, config: ServerConfig) -> list[Tool]:
+# Zwraca None, gdy serwer nie odpowiedział (pamięć podręczna zapamiętuje wtedy niepowodzenie).
+async def fetch_server_tools(server_name: str, config: ServerConfig) -> list[Tool] | None:
     try:
         # Twardy timeout 5s - jeśli serwer nie odpowiada, pomijamy go, żeby nie blokować całego żądania
         async with asyncio.timeout(5.0):
@@ -57,12 +66,37 @@ async def get_server_tools(server_name: str, config: ServerConfig) -> list[Tool]
     except TimeoutError:
         log_event(logging.WARNING, "backend_unavailable", server=server_name, transport=config.transport,
                   reason="timeout")
-        return []
+        return None
     except Exception as e:
         # Izolacja awarii: błąd jednego backendu nie przerywa działania bramy
         log_event(logging.WARNING, "backend_unavailable", exc_info=True, server=server_name,
                   transport=config.transport, reason=f"{type(e).__name__}: {e}")
-        return []
+        return None
+
+async def get_server_tools(server_name: str, config: ServerConfig) -> list[Tool]:
+    """Lista narzędzi serwera z prefiksem: z pamięci podręcznej albo pobrana z serwera.
+
+    Niedostępny serwer daje pustą listę - jego awaria nie wpływa na listowanie pozostałych.
+    """
+    return await tool_cache.get(server_name, config, lambda: fetch_server_tools(server_name, config))
+
+def is_schema_lookup(context) -> bool:
+    """Czy tools/list wywołało samo SDK, by sprawdzić żądanie tools/call (wersja protokołu 2026-07-28)?
+
+    W wersji 2026-07-28 serwer musi sprawdzić nagłówki Mcp-Param-* żądania tools/call względem
+    schematu wejścia narzędzia. SDK pobiera ten schemat, wywołując handler tools/list bramy
+    w kontekście żądania HTTP z tools/call. Takie listowanie nie jest żądaniem klienta, więc nie
+    zużywa jego limitu. Rozpoznajemy je po nagłówku Mcp-Method żądania HTTP. Nagłówkowi można
+    ufać tylko na /mcp w wersji 2026-07-28: tam SDK przed obsługą żądania odrzuca nagłówki
+    niezgodne z treścią. Na /sse klient mógłby nagłówek podrobić, żeby ominąć limit.
+    """
+    request = getattr(context, "request", None)
+    scope = getattr(request, "scope", None) or {}
+    if scope.get("path") != STREAMABLE_HTTP_PATH:
+        return False
+    headers = request.headers
+    return (headers.get("mcp-protocol-version") in MODERN_PROTOCOL_VERSIONS
+            and headers.get("mcp-method") == "tools/call")
 
 async def list_tools_handler(context, params: PaginatedRequestParams | dict | None) -> ListToolsResult:
     """Handler obsługujący zapytanie tools/list od klienta MCP. Odpytuje równolegle wszystkie serwery.
@@ -76,9 +110,11 @@ async def list_tools_handler(context, params: PaginatedRequestParams | dict | No
         log_event(logging.WARNING, "tools_list", client=None, status="unauthorized")
         return ListToolsResult(tools=[])
 
-    # Listowanie odpytuje wszystkie serwery, więc też podlega limitowi żądań klienta.
-    # Odmowę zgłaszamy błędem protokołu - pusta lista sugerowałaby, że narzędzi po prostu nie ma.
-    retry_after = rate_limiter.check(client.name, client.rate_limit)
+    # Listowanie podlega limitowi żądań klienta, chyba że to wewnętrzne sprawdzenie schematu przy
+    # tools/call - limit zużyje samo wywołanie. Odmowę zgłaszamy błędem protokołu - pusta lista
+    # sugerowałaby, że narzędzi po prostu nie ma.
+    schema_lookup = is_schema_lookup(context)
+    retry_after = 0 if schema_lookup else rate_limiter.check(client.name, client.rate_limit)
     if retry_after:
         log_event(logging.WARNING, "tools_list", client=client.name, status="rate_limited",
                   retry_after_s=round(retry_after, 1))
@@ -99,8 +135,13 @@ async def list_tools_handler(context, params: PaginatedRequestParams | dict | No
         # których nie może użyć - zmniejsza to też liczbę narzędzi w kontekście modelu AI
         all_tools.extend(tool for tool in tools if client.can_use(tool.name))
 
-    log_event(logging.INFO, "tools_list", client=client.name, status="ok",
-              tools=len(all_tools), latency_ms=elapsed_ms(start_time))
+    if schema_lookup:
+        # Towarzyszy każdemu tools/call w wersji 2026-07-28 - samo wywołanie ma wpis tool_call
+        log_event(logging.DEBUG, "tools_list", client=client.name, status="ok", purpose="schema_lookup",
+                  tools=len(all_tools), latency_ms=elapsed_ms(start_time))
+    else:
+        log_event(logging.INFO, "tools_list", client=client.name, status="ok",
+                  tools=len(all_tools), latency_ms=elapsed_ms(start_time))
     return ListToolsResult(tools=all_tools)
 
 async def call_tool_handler(context, params: CallToolRequestParams) -> CallToolResult:

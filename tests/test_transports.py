@@ -165,29 +165,124 @@ async def test_session_reused_over_transport(server_configs, transport, pool):
 
 
 @pytest.mark.asyncio
-async def test_recovers_after_server_restart(pool):
-    """Restart serwera: zerwana sesja jest wykrywana, a brama łączy się z nowym procesem serwera."""
+@pytest.mark.parametrize("protocol", ["auto", "legacy"])
+async def test_recovers_after_server_restart(pool, protocol):
+    """Restart serwera: brama łączy się z nowym procesem serwera.
+
+    W wersji protokołu 2026-07-28 ("auto") każde żądanie jest samodzielne, więc restart serwera
+    Streamable HTTP jest dla bramy niewidoczny. W starszych wersjach ("legacy") sesja istnieje po
+    stronie serwera i ginie przy restarcie - brama musi to wykryć i połączyć się ponownie.
+    """
     port = free_port()
-    registry.add_server("math", ServerConfig(transport="streamable_http", url=f"http://127.0.0.1:{port}/mcp"))
+    registry.add_server("math", ServerConfig(
+        transport="streamable_http", url=f"http://127.0.0.1:{port}/mcp", protocol=protocol,
+    ))
     server = start_math_server("streamable-http", port)
     try:
         assert await calculate("1 + 1") == "2"
 
-        # Restart w czasie bezczynności: ping przed użyciem wykrywa martwą sesję - wywołanie się udaje
+        # Restart w czasie bezczynności: sprawdzenie przed użyciem (ping, a w 2026-07-28
+        # server/discover) wykrywa martwą sesję - wywołanie się udaje
         server.terminate()
         server.wait(timeout=10)
         server = start_math_server("streamable-http", port)
         pool.clock.now += IDLE_CHECK_AFTER + 1
         assert await calculate("2 + 2") == "4"
 
-        # Restart w trakcie aktywnego używania: jedno wywołanie kończy się błędem (bez ponawiania,
-        # bo nie wiadomo, czy narzędzie zostało wykonane), następne łączy się już z nowym serwerem
         server.terminate()
         server.wait(timeout=10)
         server = start_math_server("streamable-http", port)
-        assert (await calculate("3 + 3")).startswith("Gateway Error")
+        if protocol == "legacy":
+            # Restart w trakcie aktywnego używania: jedno wywołanie kończy się błędem (bez ponawiania,
+            # bo nie wiadomo, czy narzędzie zostało wykonane), następne łączy się już z nowym serwerem
+            assert (await calculate("3 + 3")).startswith("Gateway Error")
+        else:
+            assert await calculate("3 + 3") == "6"
         assert await calculate("4 + 4") == "8"
     finally:
         registry.remove_server("math")
         server.terminate()
         server.wait(timeout=10)
+
+
+# --- Wersje protokołu MCP ---
+
+LEGACY_SERVER_ARGS = ["-m", "mock_servers.legacy_server.main"]
+
+
+def legacy_server_config(*extra_args: str) -> ServerConfig:
+    """Serwer bez SDK, znający tylko wersję 2024-11-05 (mock_servers/legacy_server)."""
+    return ServerConfig(transport="stdio", command="python", args=[*LEGACY_SERVER_ARGS, *extra_args],
+                        cwd=str(REPO_ROOT))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", TRANSPORTS)
+@pytest.mark.parametrize("protocol, expected_version", [("auto", "2026-07-28"), ("legacy", "2025-11-25")])
+async def test_protocol_version_negotiated(server_configs, transport, protocol, expected_version, pool):
+    """Brama uzgadnia z serwerem najnowszą wspólną wersję protokołu i pokazuje ją w statusie serwera."""
+    config = server_configs[transport].model_copy(update={"protocol": protocol})
+    registry.add_server("math", config)
+    try:
+        assert await calculate("2 + 3") == "5"
+    finally:
+        registry.remove_server("math")
+    status = pool.status("math")
+    assert status["protocol_version"] == expected_version
+    assert status["server_info"]["name"] == "Math Server"
+
+
+@pytest.mark.asyncio
+async def test_idle_check_without_ping_method(server_configs, pool):
+    """Wersja 2026-07-28 nie ma metody ping - sesja jest sprawdzana przez server/discover i zostaje w użyciu."""
+    registry.add_server("math", server_configs["stdio"])
+    try:
+        assert await calculate("1 + 1") == "2"
+        first_session = pool._sessions["math"]
+        pool.clock.now += IDLE_CHECK_AFTER + 1
+        assert await calculate("2 + 2") == "4"
+        assert (await pool.check("math", server_configs["stdio"]))["state"] == "connected"
+    finally:
+        registry.remove_server("math")
+    assert pool._sessions["math"] is first_session
+    assert pool.status("math")["protocol_version"] == "2026-07-28"
+
+
+@pytest.mark.asyncio
+async def test_server_without_sdk_on_oldest_protocol(pool):
+    """Serwer innej implementacji (bez SDK), znający tylko 2024-11-05, działa przez bramę jak każdy inny."""
+    config = legacy_server_config()
+    registry.add_server("legacy", config)
+    try:
+        tools = await get_server_tools("legacy", config)
+        assert [t.name for t in tools] == ["legacy__echo"]
+        result = await call_tool_handler(
+            context_for(ASSISTANT), CallToolRequestParams(name="legacy__echo", arguments={"text": "dzień dobry"})
+        )
+        assert not result.is_error
+        assert result.content[0].text == "dzień dobry"
+
+        status = pool.status("legacy")
+        assert status["protocol_version"] == "2024-11-05"
+        assert status["server_info"] == {"name": "Legacy Echo Server", "version": "0.1.0"}
+        # W starszej wersji sprawdzenie bezczynnej sesji odbywa się zwykłym pingiem
+        assert (await pool.check("legacy", config))["state"] == "connected"
+    finally:
+        registry.remove_server("legacy")
+
+
+@pytest.mark.asyncio
+async def test_unsupported_protocol_version_rejected(pool):
+    """Serwer zgłaszający nieznaną wersję protokołu jest odrzucany z czytelną przyczyną w statusie."""
+    config = legacy_server_config("--protocol-version", "2023-01-01")
+    registry.add_server("legacy", config)
+    try:
+        result = await call_tool_handler(
+            context_for(ASSISTANT), CallToolRequestParams(name="legacy__echo", arguments={"text": "x"})
+        )
+    finally:
+        registry.remove_server("legacy")
+    assert result.is_error
+    status = pool.status("legacy")
+    assert status["state"] == "disconnected"
+    assert "Unsupported protocol version" in status["last_error"]

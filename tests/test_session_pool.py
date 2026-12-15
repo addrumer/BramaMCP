@@ -6,7 +6,8 @@ import anyio
 import pytest
 import pytest_asyncio
 from mcp.shared.exceptions import MCPError
-from mcp.types import CONNECTION_CLOSED, INVALID_PARAMS, INVALID_REQUEST, CallToolRequestParams, CallToolResult, TextContent
+from mcp.types import (CONNECTION_CLOSED, INVALID_PARAMS, INVALID_REQUEST, CallToolRequestParams, CallToolResult,
+                       Implementation, TextContent)
 
 from gateway.config import ServerConfig
 from gateway.registry import registry
@@ -25,7 +26,14 @@ class FakeClock:
         return self.now
 
 
+# Wersja protokołu i implementacja, którymi "przedstawia się" atrapa serwera
+SESSION_INFO = {"protocol_version": "2025-11-25", "server_info": {"name": "Fake Server", "version": "1.0"}}
+
+
 class FakeSession:
+    protocol_version = "2025-11-25"
+    server_info = Implementation(name="Fake Server", version="1.0")
+
     def __init__(self, number: int):
         self.number = number
         self.pings = 0
@@ -253,9 +261,9 @@ async def test_router_shares_backend_session_between_clients(pool, backend):
 async def test_status_of_unused_and_connected_server(pool):
     assert pool.status("math") == {"state": "not_connected"}
     await use(pool)
-    assert pool.status("math") == {"state": "connected", "idle_s": 0.0}
+    assert pool.status("math") == {"state": "connected", "idle_s": 0.0, **SESSION_INFO}
     pool.clock.now += 12.5
-    assert pool.status("math") == {"state": "connected", "idle_s": 12.5}
+    assert pool.status("math") == {"state": "connected", "idle_s": 12.5, **SESSION_INFO}
 
 
 @pytest.mark.asyncio
@@ -295,7 +303,7 @@ async def test_status_after_crash_in_background(pool, backend):
 
 @pytest.mark.asyncio
 async def test_check_connects_and_pings(pool, backend):
-    assert await pool.check("math", CONFIG) == {"state": "connected", "idle_s": 0.0}
+    assert await pool.check("math", CONFIG) == {"state": "connected", "idle_s": 0.0, **SESSION_INFO}
     assert len(backend.opened) == 1
     assert backend.opened[0].pings == 1
     # Sesja zostaje w puli dla kolejnych żądań

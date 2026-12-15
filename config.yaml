@@ -3,12 +3,14 @@
 # Pole `transport` mówi bramie, jak połączyć się z serwerem - dodanie serwera
 # nie wymaga żadnych zmian w kodzie bramy.
 servers:
-  # Starszy transport HTTP+SSE (wersja protokołu 2024-11-05)
+  # Starszy transport HTTP+SSE (wprowadzony w wersji protokołu 2024-11-05).
+  # Transport to sposób przesyłania komunikatów; wersję protokołu brama uzgadnia z każdym
+  # serwerem osobno (domyślnie najnowszą wspólną, opcja `protocol: legacy` wymusza initialize).
   weather:
     transport: sse
     url: "http://127.0.0.1:8001/sse"
 
-  # Aktualny transport Streamable HTTP (od wersji protokołu 2025-03-26)
+  # Aktualny transport Streamable HTTP (wprowadzony w wersji protokołu 2025-03-26)
   math:
     transport: streamable_http
     url: "http://127.0.0.1:8002/mcp"
@@ -19,6 +21,13 @@ servers:
     transport: stdio
     command: python
     args: ["-m", "mock_servers.math_server.main", "--transport", "stdio"]
+
+  # Serwer innej implementacji: napisany ręcznie, bez SDK MCP, i znający tylko najstarszą
+  # wersję protokołu (2024-11-05). Klienci bramy korzystają z niego tak samo jak z pozostałych.
+  legacy:
+    transport: stdio
+    command: python
+    args: ["-m", "mock_servers.legacy_server.main"]
 
 # Klienci MCP (asystenci AI) i ich uprawnienia - zasada najmniejszych uprawnień.
 # Klucz każdego klienta jest w zmiennej środowiskowej wskazanej w `key_env` (plik .env),

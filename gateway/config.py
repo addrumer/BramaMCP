@@ -13,6 +13,11 @@ SERVER_NAME_PATTERN = re.compile(r"^[A-Za-z0-9-]+(_[A-Za-z0-9-]+)*$")
 # Obsługiwane warianty transportu MCP do serwerów podrzędnych.
 Transport = Literal["sse", "streamable_http", "stdio"]
 
+# Sposób uzgadniania wersji protokołu MCP z serwerem (szczegóły w gateway/transports.py):
+# "auto" - najnowsza wersja obsługiwana przez obie strony (server/discover, a gdy serwer go nie zna - initialize),
+# "legacy" - tylko initialize, czyli najwyżej wersja 2025-11-25 (dla serwerów źle reagujących na server/discover).
+ProtocolMode = Literal["auto", "legacy"]
+
 
 def validate_server_name(name: str) -> str:
     """Sprawdza, czy nazwa serwera nadaje się na prefiks narzędzi."""
@@ -33,6 +38,7 @@ class ServerConfig(BaseModel):
 
     # Domyślnie "sse" - zgodność wsteczna z konfiguracjami zawierającymi tylko `url`
     transport: Transport = "sse"
+    protocol: ProtocolMode = "auto"
 
     # Transporty sieciowe (sse, streamable_http)
     url: Optional[str] = None

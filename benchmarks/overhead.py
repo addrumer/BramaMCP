@@ -68,16 +68,22 @@ def wait_for_port(port: int, timeout: float = 30.0):
 
 
 @contextmanager
-def environment(gateway_transport: str):
-    """Uruchamia serwery i bramę; zwraca konfiguracje połączeń dla obu ścieżek pomiaru."""
+def environment(gateway_transport: str, protocol: str = "auto"):
+    """Uruchamia serwery i bramę; zwraca konfiguracje połączeń dla obu ścieżek pomiaru.
+
+    protocol ("auto" albo "legacy") dotyczy wszystkich połączeń: klient -> serwer (ścieżka
+    bezpośrednia), klient -> brama i brama -> serwer, więc obie ścieżki używają tej samej wersji.
+    """
     sse_port, http_port, gateway_port = free_port(), free_port(), free_port()
     client_key = secrets.token_urlsafe(32)
-    stdio_server = {"transport": "stdio", "command": "python", "args": [*MATH_SERVER, "--transport", "stdio"]}
+    stdio_server = {"transport": "stdio", "command": "python", "args": [*MATH_SERVER, "--transport", "stdio"],
+                    "protocol": protocol}
 
     gateway_config = {
         "servers": {
-            "math_sse": {"transport": "sse", "url": f"http://127.0.0.1:{sse_port}/sse"},
-            "math_http": {"transport": "streamable_http", "url": f"http://127.0.0.1:{http_port}/mcp"},
+            "math_sse": {"transport": "sse", "url": f"http://127.0.0.1:{sse_port}/sse", "protocol": protocol},
+            "math_http": {"transport": "streamable_http", "url": f"http://127.0.0.1:{http_port}/mcp",
+                          "protocol": protocol},
             "math_stdio": stdio_server,
         },
         "clients": {"benchmark": {"key_env": "BENCHMARK_CLIENT_KEY", "allowed_tools": ["*"]}},
@@ -112,7 +118,7 @@ def environment(gateway_transport: str):
         gateway_path = "/sse" if gateway_transport == "sse" else "/mcp"
         gateway = ServerConfig(
             transport=gateway_transport, url=f"http://127.0.0.1:{gateway_port}{gateway_path}",
-            headers={"Authorization": f"Bearer {client_key}"},
+            headers={"Authorization": f"Bearer {client_key}"}, protocol=protocol,
         )
         yield {
             "streamable_http": {
@@ -221,7 +227,7 @@ def overhead(direct: dict, gateway: dict) -> dict:
 
 async def run(args) -> dict:
     results = {}
-    with environment(args.gateway_transport) as targets:
+    with environment(args.gateway_transport, args.protocol) as targets:
         for transport in args.transports:
             results[transport] = {}
             for scenario in ("sequential", "concurrent"):
@@ -252,10 +258,13 @@ def main():
                         help="transporty brama -> serwer (domyślnie wszystkie)")
     parser.add_argument("--gateway-transport", choices=["sse", "streamable_http"], default="sse",
                         help="transport klient -> brama: SSE (/sse) albo Streamable HTTP (/mcp)")
+    parser.add_argument("--protocol", choices=["auto", "legacy"], default="auto",
+                        help="uzgadnianie wersji MCP we wszystkich połączeniach: auto (2026-07-28) "
+                             "albo legacy (initialize, 2025-11-25)")
     args = parser.parse_args()
 
     print(f"Pomiar narzutu bramy: {args.calls} wywołań, współbieżność {args.concurrency}, "
-          f"klient -> brama: {args.gateway_transport}")
+          f"klient -> brama: {args.gateway_transport}, protokół: {args.protocol}")
     results = asyncio.run(run(args))
 
     report = {

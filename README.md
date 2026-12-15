@@ -120,13 +120,36 @@ Nazwa serwera może zawierać litery, cyfry, `-` i pojedyncze `_` (podwójne `__
 W konfiguracji demonstracyjnej brama udostępnia narzędzia:
 - `weather__get_weather(city: str)` – serwer pogodowy przez SSE,
 - `math__calculate(expression: str)` – serwer matematyczny przez Streamable HTTP,
-- `math_local__calculate(expression: str)` – ten sam serwer matematyczny uruchomiony przez stdio.
+- `math_local__calculate(expression: str)` – ten sam serwer matematyczny uruchomiony przez stdio,
+- `legacy__echo(text: str)` – serwer napisany ręcznie bez SDK MCP, znający tylko wersję protokołu 2024-11-05 (`mock_servers/legacy_server`), uruchomiony przez stdio.
 
 Serwery testowe można uruchomić ręcznie w dowolnym trybie przełącznikiem `--transport` (`sse`, `streamable-http`, `stdio`), np.:
 ```bash
 python -m mock_servers.weather_server.main --port 8001 --transport sse
 python -m mock_servers.math_server.main --port 8002 --transport streamable-http
 ```
+
+### Wersje protokołu MCP
+
+Protokół MCP ma dwie generacje wersji, a brama (SDK `mcp` 2.2.0) obsługuje obie:
+
+| Wersje | Jak uzgadnia się wersję |
+|---|---|
+| 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 | raz, żądaniem `initialize`: klient proponuje swoją najnowszą wersję, serwer odpowiada nią albo starszą, którą obsługuje |
+| 2026-07-28 | bez `initialize`: klient pyta `server/discover` o wersje serwera, a każde żądanie niesie wybraną wersję w swojej kopercie; nie ma metody `ping` |
+
+Brama uzgadnia wersję osobno z każdym serwerem i niezależnie od klientów. Asystent połączony z bramą w wersji 2026-07-28 korzysta więc także z narzędzi serwera, który zna tylko 2024-11-05, a brama przekłada komunikaty między wersjami. Klienci obu generacji mogą łączyć się z bramą zarówno przez `/mcp`, jak i `/sse`.
+
+Uzgadnianie z serwerem wybiera pole `protocol` w konfiguracji serwera:
+- `auto` (domyślnie): najpierw `server/discover` z najnowszą wersją. Serwer starszej generacji odpowiada błędem (np. `Method not found`), wtedy brama wykonuje `initialize`. Dodatkowe żądanie przypada raz na sesję, bo sesje są trwałe,
+- `legacy`: od razu `initialize` (najwyżej 2025-11-25), dla serwerów, które źle reagują na nieznaną metodę `server/discover`.
+
+Uzgodnioną wersję i implementację serwera (nazwę i wersję, którymi się przedstawił) widać w `GET /api/servers` (pola `protocol_version` i `server_info` w `status`) oraz w zdarzeniu `backend_connected` w logu. Serwer zgłaszający wersję, której brama nie zna, jest odrzucany, a przyczyna trafia do `last_error`, np. `connect failed: RuntimeError: Unsupported protocol version from the server: 2023-01-01`.
+
+Różnice w działaniu bramy między generacjami:
+- bezczynna sesja jest sprawdzana pingiem, a w wersji 2026-07-28, bez metody `ping`, zapytaniem `server/discover`,
+- w wersji 2026-07-28 serwer musi przy każdym `tools/call` przez Streamable HTTP sprawdzić nagłówki `Mcp-Param-*` względem schematu narzędzia. SDK pobiera ten schemat, wywołując handler `tools/list` bramy, więc każde wywołanie narzędzia przez `/mcp` oznacza też listowanie. Brama obsługuje je z pamięci podręcznej list narzędzi (zob. niżej) i nie liczy go do limitu żądań klienta: limit zużywa samo wywołanie. Takie listowanie rozpoznaje po nagłówku `Mcp-Method: tools/call`, ale tylko na `/mcp` w wersji 2026-07-28, bo tam SDK odrzuca nagłówki niezgodne z treścią żądania. Na `/sse` klient mógłby taki nagłówek podrobić. W logu to listowanie ma poziom `DEBUG` i pole `purpose: "schema_lookup"`,
+- w wersji 2026-07-28 żądania przez Streamable HTTP są niezależne od siebie, więc restart serwera jest dla bramy niewidoczny. W starszych wersjach sesja istnieje po stronie serwera i ginie przy restarcie: brama to wykrywa i łączy się ponownie, a wywołanie przerwane restartem kończy się błędem.
 
 ### Zarządzanie serwerami w trakcie działania bramy
 
@@ -160,6 +183,16 @@ Serwery stdio można dodać wyłącznie w pliku konfiguracyjnym: przez API oznac
 ```
 Możliwe stany: `connected` (sesja otwarta, `idle_s` to czas od ostatniego użycia), `connecting` (trwa nawiązywanie), `disconnected` (połączenie się nie udało albo zostało zerwane, `last_error` podaje przyczynę; następne żądanie spróbuje połączyć się ponownie) i `not_connected` (serwer nie był jeszcze używany, bo sesje otwierane są przy pierwszym użyciu).
 
+### Pamięć podręczna list narzędzi
+
+Brama zapamiętuje listę narzędzi każdego serwera (`gateway/tool_cache.py`), więc `tools/list` nie odpytuje za każdym razem wszystkich serwerów:
+- lista jest ważna przez 30 s (zmienna `GATEWAY_TOOLS_CACHE_TTL`, `0` wyłącza pamięć podręczną), potem jest pobierana ponownie przy najbliższym listowaniu. Nowe narzędzie serwera klienci zobaczą więc najpóźniej po tym czasie,
+- nieudane pobranie (serwer niedostępny) jest zapamiętywane na 10 s. Przez ten czas niedostępny serwer jest pomijany od razu, zamiast przy każdym listowaniu czekać na limit czasu połączenia,
+- zmiana konfiguracji serwera albo jego usunięcie przez API unieważnia jego listę,
+- równoczesne listowania czekają na jedno wspólne pobranie, więc serwer nie jest odpytywany wielokrotnie naraz.
+
+Uprawnienia klienta są nakładane na listę przy każdym żądaniu, więc pamięć podręczna jest wspólna dla wszystkich klientów.
+
 ### Połączenia z serwerami (pula sesji)
 
 Brama utrzymuje jedną trwałą sesję MCP z każdym serwerem i współdzieli ją między wszystkimi wywołaniami i klientami (`gateway/session_pool.py`). Połączenie i inicjalizacja sesji odbywają się raz, przy pierwszym użyciu serwera, a serwer stdio działa jako jeden stały proces potomny bramy. Współdzielenie jest bezpieczne, bo MCP dopasowuje odpowiedzi do żądań po identyfikatorze, a uprawnienia i limity sprawdza brama, zanim wywołanie trafi do sesji.
@@ -183,7 +216,7 @@ Brama zapisuje zdarzenia na standardowe wyjście w formacie JSON (jedna linia = 
 
 Rejestrowane zdarzenia:
 - `tool_call` – każde wywołanie narzędzia: klient, narzędzie, serwer, wynik (`status`), czas i zamaskowane argumenty. Możliwe statusy to `ok`, `tool_error` (narzędzie zgłosiło błąd), `unauthorized`, `rate_limited`, `denied`, `invalid_name`, `unknown_server`, `timeout` i `error`,
-- `tools_list` – listowanie narzędzi: klient, liczba zwróconych narzędzi, czas,
+- `tools_list` – listowanie narzędzi: klient, liczba zwróconych narzędzi, czas (listowanie wykonywane przez SDK przy `tools/call` w wersji 2026-07-28 ma poziom `DEBUG` i `purpose: "schema_lookup"`),
 - `backend_unavailable` – serwer MCP nie odpowiedział przy listowaniu narzędzi,
 - `backend_connected` / `backend_disconnected` – nawiązanie sesji z serwerem (z czasem połączenia) i jej zerwanie (z przyczyną),
 - `auth_failed` – nieudane uwierzytelnienie (`area`: `mcp` lub `admin`), z adresem IP, ale bez podanego klucza,
@@ -266,7 +299,7 @@ Pomiary bez puli sesji (każde wywołanie otwierało nowe połączenie z serwere
 
 Wykres: `benchmarks/results/porownanie_przed_pula_vs_po_puli.png`, surowe dane: `benchmarks/results/overhead_*.json`. Wartości bezwzględne zależą od obciążenia komputera, dlatego porównywane pomiary należy wykonywać bezpośrednio po sobie.
 
-Parametry: `--calls` (liczba mierzonych wywołań, domyślnie 200), `--warmup` (wywołania rozgrzewające, domyślnie 10), `--concurrency` (liczba klientów w scenariuszu współbieżnym, domyślnie 10), `--transports` (podzbiór transportów brama → serwer), `--gateway-transport` (transport klient → brama: `sse` albo `streamable_http`, domyślnie `sse`).
+Parametry: `--calls` (liczba mierzonych wywołań, domyślnie 200), `--warmup` (wywołania rozgrzewające, domyślnie 10), `--concurrency` (liczba klientów w scenariuszu współbieżnym, domyślnie 10), `--transports` (podzbiór transportów brama → serwer), `--gateway-transport` (transport klient → brama: `sse` albo `streamable_http`, domyślnie `sse`), `--protocol` (wersja protokołu we wszystkich połączeniach: `auto`, czyli 2026-07-28, albo `legacy`, czyli 2025-11-25; domyślnie `auto`).
 
 ### Wyniki: transport klient → brama
 
@@ -282,6 +315,21 @@ Te same pomiary (z pulą sesji), gdy klient łączy się z bramą przez SSE (`/s
 | stdio | 10 klientów jednocześnie | +22 ms | +15 ms | 379 wywołań/s | 487 wywołań/s |
 
 Tryb bezstanowy nie zwiększa narzutu: różnice między transportami są rzędu 1 ms, czyli na poziomie rozrzutu między powtórzeniami pomiaru. Wykres: `benchmarks/results/porownanie_klient_sse_vs_klient_http.png`.
+
+### Wyniki: wersja protokołu 2025-11-25 a 2026-07-28
+
+Powyższe pomiary powstały w wersji 2025-11-25. Opcja `--protocol` (`legacy` albo `auto`) wybiera wersję dla wszystkich połączeń: klienta z serwerem, klienta z bramą (`/mcp`) i bramy z serwerami. Pierwsza para pomiarów w wersji 2026-07-28 wykazała narzut ok. 12 ms zamiast ok. 4 ms. Przyczyną było to, że SDK przy każdym `tools/call` wywołuje handler `tools/list` bramy, a ten odpytywał wszystkie serwery (zob. „Wersje protokołu MCP”). Po dodaniu pamięci podręcznej list narzędzi pomiar powtórzono. Pary wykonano bezpośrednio po sobie:
+
+| Transport brama → serwer | Scenariusz | 2026-07-28 bez pamięci podręcznej | 2025-11-25 | 2026-07-28 |
+|---|---|---|---|---|
+| Streamable HTTP | jeden klient | +11 ms | +3,9 ms | +4,2 ms |
+| Streamable HTTP | 10 klientów jednocześnie | 62 wywołań/s | 98 wywołań/s | 174 wywołań/s |
+| SSE | jeden klient | +12 ms | +4,0 ms | +4,1 ms |
+| SSE | 10 klientów jednocześnie | 73 wywołań/s | 168 wywołań/s | 152 wywołań/s |
+| stdio | jeden klient | +13 ms | +4,9 ms | +5,2 ms |
+| stdio | 10 klientów jednocześnie | 91 wywołań/s | 233 wywołań/s | 253 wywołań/s |
+
+Z pamięcią podręczną narzut bramy jest w obu wersjach taki sam (różnice ok. 0,3 ms). Bezstanowa wersja 2026-07-28 daje wyższą przepustowość przy Streamable HTTP, a przy pozostałych transportach różnica mieści się w rozrzucie pomiaru. Wykresy: `benchmarks/results/porownanie_protokol_2025_vs_protokol_2026.png` i `benchmarks/results/porownanie_bez_pamieci_2026_vs_protokol_2026.png`.
 
 ## Pomiary skalowalności
 
@@ -302,7 +350,7 @@ python benchmarks/plot_scalability.py             # wykresy PNG (300 DPI) i tabe
 | 10 | 28 ms | 8,4 ms |
 | 20 | 52 ms | 8,4 ms |
 
-Czas wywołania narzędzia nie zależy od liczby serwerów: routing to wyszukanie serwera po prefiksie nazwy. Czas listowania rośnie liniowo, o około 2,3 ms na serwer. Serwery są odpytywane równolegle, więc nie wynika to z czekania na nie po kolei, lecz z pracy procesora bramy: odpowiedź każdego serwera jest przetwarzana (parsowanie, walidacja, zmiana nazw narzędzi) w jednej pętli zdarzeń. Możliwym usprawnieniem jest pamięć podręczna list narzędzi, odświeżana np. po powiadomieniu `notifications/tools/list_changed`.
+Czas wywołania narzędzia nie zależy od liczby serwerów: routing to wyszukanie serwera po prefiksie nazwy. Bez pamięci podręcznej (pomiar sprzed jej dodania) czas listowania rośnie liniowo, o około 2,3 ms na serwer. Serwery są odpytywane równolegle, więc nie wynika to z czekania na nie po kolei, lecz z pracy procesora bramy: odpowiedź każdego serwera jest przetwarzana (parsowanie, walidacja, zmiana nazw narzędzi) w jednej pętli zdarzeń. Ten wynik był jednym z powodów dodania pamięci podręcznej list narzędzi.
 
 **Eksperyment 2: liczba klientów i instancji bramy.** Klienci łączą się przez bezstanowy endpoint `/mcp` i są przydzielani do instancji bramy po kolei, jak przez load balancer. Każda instancja ma własny serwer stdio. Obciążenie generuje 8 procesów naraz, bo pojedynczy proces Pythona nie wysyła więcej niż ok. 600 wywołań/s i sam ograniczałby wynik.
 

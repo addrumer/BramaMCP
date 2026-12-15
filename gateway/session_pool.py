@@ -18,7 +18,8 @@ Obsługa awarii:
 - połączenie jest nawiązywane leniwie, przy pierwszym użyciu (brama startuje, nawet gdy serwer
   jeszcze nie działa),
 - sesja uznana za zerwaną jest odrzucana, a następne wywołanie otwiera nową,
-- sesja nieużywana dłużej niż IDLE_CHECK_AFTER jest przed użyciem sprawdzana pingiem MCP,
+- sesja nieużywana dłużej niż IDLE_CHECK_AFTER jest przed użyciem sprawdzana pingiem MCP
+  (w wersji protokołu 2026-07-28, bez metody ping, zapytaniem server/discover),
   więc restart serwera w czasie bezczynności nie kończy się błędem pierwszego wywołania,
 - wywołanie narzędzia NIE jest ponawiane automatycznie: gdy połączenie zerwie się w trakcie,
   nie wiadomo, czy narzędzie zostało wykonane, a ponowienie mogłoby wykonać je drugi raz
@@ -40,7 +41,7 @@ from mcp.types import CONNECTION_CLOSED
 
 from gateway.config import ServerConfig
 from gateway.observability import log_event
-from gateway.transports import open_session
+from gateway.transports import describe_session, open_session, ping
 
 # Maksymalny czas nawiązania połączenia i inicjalizacji sesji [s]
 CONNECT_TIMEOUT = 10.0
@@ -110,6 +111,10 @@ class _PooledSession:
     def error(self) -> Optional[BaseException]:
         return self._error
 
+    @property
+    def session(self) -> Optional[ClientSession]:
+        return self._session
+
     async def _run(self):
         start = time.perf_counter()
         connected = False
@@ -119,7 +124,7 @@ class _PooledSession:
                     self._session = await stack.enter_async_context(self._opener(self.config))
                 connected = True
                 log_event(logging.INFO, "backend_connected", server=self.server_name,
-                          transport=self.config.transport,
+                          transport=self.config.transport, **describe_session(self._session),
                           latency_ms=round((time.perf_counter() - start) * 1000, 2))
                 self._ready.set()
                 # Sesja pozostaje otwarta do czasu zamknięcia przez pulę albo awarii transportu
@@ -202,7 +207,7 @@ class SessionPool:
             # Długo nieużywana sesja mogła zostać zerwana (np. restart serwera) - sprawdzamy ją pingiem
             try:
                 async with asyncio.timeout(PING_TIMEOUT):
-                    await session.send_ping()
+                    await ping(session)
             except Exception as e:
                 self._discard(entry, reason=f"ping failed: {describe_error(e)}")
                 entry = self._current(server_name, config)
@@ -234,7 +239,8 @@ class SessionPool:
     def status(self, server_name: str) -> dict:
         """Ostatni znany stan połączenia z serwerem (bez łączenia się z nim).
 
-        - "connected": sesja jest otwarta (idle_s: ile sekund minęło od ostatniego użycia),
+        - "connected": sesja jest otwarta (idle_s: ile sekund minęło od ostatniego użycia,
+          protocol_version: uzgodniona wersja protokołu, server_info: implementacja serwera),
         - "connecting": trwa nawiązywanie sesji,
         - "disconnected": połączenie się nie udało albo zostało zerwane (last_error: przyczyna);
           następne żądanie spróbuje połączyć się ponownie,
@@ -244,7 +250,8 @@ class SessionPool:
         if entry is not None:
             if not entry.closed:
                 if entry.ready:
-                    return {"state": "connected", "idle_s": round(self._clock() - entry.last_used, 1)}
+                    return {"state": "connected", "idle_s": round(self._clock() - entry.last_used, 1),
+                            **describe_session(entry.session)}
                 return {"state": "connecting"}
             # Sesja zerwana w tle (np. koniec procesu stdio), jeszcze nieodrzucona przez pulę
             return {"state": "disconnected", "last_error": describe_error(entry.error)}
@@ -261,7 +268,7 @@ class SessionPool:
         try:
             async with asyncio.timeout(timeout):
                 async with self.session(server_name, config) as session:
-                    await session.send_ping()
+                    await ping(session)
         except Exception as e:
             return {**self.status(server_name), "check_error": describe_error(e)}
         return self.status(server_name)

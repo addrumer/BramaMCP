@@ -9,8 +9,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Kopiujemy kod bramy
 COPY gateway/ /app/gateway/
 
-# Serwer uruchamiany przez bramę w trybie stdio (proces potomny) musi być w jej obrazie
+# Serwery uruchamiane przez bramę w trybie stdio (procesy potomne) muszą być w jej obrazie
 COPY mock_servers/math_server/ /app/mock_servers/math_server/
+COPY mock_servers/legacy_server/ /app/mock_servers/legacy_server/
 
 # Kopiujemy konfigurację (może być nadpisana przez wolumen lub docker-compose)
 COPY config-docker.yaml /app/config.yaml

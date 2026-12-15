@@ -5,10 +5,11 @@ from typing import AsyncContextManager, AsyncIterator, Callable, Dict
 import httpx2
 from mcp import StdioServerParameters, stdio_client
 from mcp.client.session import ClientSession
+from mcp.shared.exceptions import MCPError
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 
-from gateway.config import ServerConfig
+from gateway.config import ProtocolMode, ServerConfig
 
 # Warstwa transportowa bramy - jedyne miejsce, które wie, JAK połączyć się z serwerem MCP.
 # Reszta bramy (router) prosi tylko o gotową sesję MCP przez open_session(config)
@@ -59,14 +60,62 @@ TRANSPORTS: Dict[str, Callable[[ServerConfig], AsyncContextManager]] = {
 }
 
 
+# --- Wersje protokołu MCP ---
+#
+# Protokół MCP ma dwie generacje wersji (SDK mcp 2.2.0 obsługuje obie):
+# - 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25: wersję uzgadnia się raz, żądaniem initialize.
+#   Klient proponuje swoją najnowszą wersję, a serwer odpowiada nią albo starszą, którą obsługuje,
+# - 2026-07-28 i nowsze: nie ma initialize ani ping. Klient pyta server/discover o wersje
+#   obsługiwane przez serwer, a każde kolejne żądanie niesie wybraną wersję w swojej kopercie.
+#
+# Brama uzgadnia wersję osobno z każdym serwerem i niezależnie od klientów: asystent połączony
+# z bramą w wersji 2026-07-28 korzysta też z narzędzi serwera, który zna tylko 2024-11-05.
+
+
+async def negotiate(session: ClientSession, protocol: ProtocolMode = "auto") -> None:
+    """Uzgadnia z serwerem wersję protokołu MCP.
+
+    "auto": najpierw server/discover z najnowszą wersją. Serwer starszej generacji odpowiada
+    błędem MCP (np. Method not found) albo nie zna żadnej nowej wersji - wtedy brama wykonuje
+    initialize i serwer sam wybiera wersję. Kosztuje to jedno dodatkowe żądanie, ale tylko raz
+    na sesję, bo sesje są trwałe (pula sesji).
+    "legacy": od razu initialize.
+    Wersja, której SDK nie zna, kończy się błędem połączenia (RuntimeError z SDK).
+    """
+    if protocol == "auto":
+        try:
+            await session.discover()
+            return
+        except (MCPError, RuntimeError):
+            pass  # serwer starszej generacji - przechodzimy do initialize
+    await session.initialize()
+
+
+async def ping(session: ClientSession) -> None:
+    """Sprawdza, czy serwer odpowiada. Od wersji 2026-07-28 nie ma metody ping - wtedy server/discover."""
+    if getattr(session, "discover_result", None) is not None:
+        await session.send_discover(session.protocol_version)
+    else:
+        await session.send_ping()
+
+
+def describe_session(session: ClientSession) -> dict:
+    """Uzgodniona wersja protokołu i implementacja serwera (nazwa i wersja, jak przedstawił się serwer)."""
+    info = getattr(session, "server_info", None)
+    return {
+        "protocol_version": getattr(session, "protocol_version", None),
+        "server_info": {"name": info.name, "version": info.version} if info is not None else None,
+    }
+
+
 @asynccontextmanager
 async def open_session(config: ServerConfig) -> AsyncIterator[ClientSession]:
-    """Otwiera zainicjalizowaną sesję MCP z serwerem, wybierając transport z konfiguracji.
+    """Otwiera gotową sesję MCP z serwerem (transport z konfiguracji, uzgodniona wersja protokołu).
 
     Po wyjściu z bloku `async with` połączenie jest zamykane (a proces stdio kończony).
     """
     open_streams = TRANSPORTS[config.transport]
     async with open_streams(config) as (read_stream, write_stream):
         async with ClientSession(read_stream, write_stream) as session:
-            await session.initialize()
+            await negotiate(session, config.protocol)
             yield session

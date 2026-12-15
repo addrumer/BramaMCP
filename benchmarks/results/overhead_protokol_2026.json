@@ -1,0 +1,217 @@
+{
+  "label": "protokol_2026",
+  "timestamp": "2026-12-15T18:52:56+00:00",
+  "parameters": {
+    "label": "protokol_2026",
+    "calls": 200,
+    "warmup": 10,
+    "concurrency": 10,
+    "transports": [
+      "streamable_http",
+      "sse",
+      "stdio"
+    ],
+    "gateway_transport": "streamable_http",
+    "protocol": "auto"
+  },
+  "environment": {
+    "python": "3.14.2",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu_count": 20,
+    "mcp": "2.2.0"
+  },
+  "results": {
+    "streamable_http": {
+      "sequential": {
+        "direct": {
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 4.193,
+          "stdev_ms": 0.592,
+          "min_ms": 2.391,
+          "p50_ms": 4.158,
+          "p95_ms": 5.021,
+          "p99_ms": 5.718,
+          "max_ms": 7.163
+        },
+        "gateway": {
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 8.516,
+          "stdev_ms": 0.772,
+          "min_ms": 5.091,
+          "p50_ms": 8.34,
+          "p95_ms": 10.052,
+          "p99_ms": 10.805,
+          "max_ms": 11.192
+        },
+        "overhead": {
+          "p50_ms": 4.182,
+          "p95_ms": 5.031,
+          "mean_ms": 4.323
+        }
+      },
+      "concurrent": {
+        "direct": {
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 27.628,
+          "stdev_ms": 6.196,
+          "min_ms": 16.457,
+          "p50_ms": 26.009,
+          "p95_ms": 39.094,
+          "p99_ms": 46.295,
+          "max_ms": 47.457,
+          "wall_time_s": 0.56,
+          "throughput_rps": 357.3
+        },
+        "gateway": {
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 56.628,
+          "stdev_ms": 10.886,
+          "min_ms": 28.749,
+          "p50_ms": 57.3,
+          "p95_ms": 75.618,
+          "p99_ms": 80.953,
+          "max_ms": 84.647,
+          "wall_time_s": 1.146,
+          "throughput_rps": 174.5
+        },
+        "overhead": {
+          "p50_ms": 31.291,
+          "p95_ms": 36.524,
+          "mean_ms": 29.0
+        }
+      }
+    },
+    "sse": {
+      "sequential": {
+        "direct": {
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 3.744,
+          "stdev_ms": 0.612,
+          "min_ms": 2.034,
+          "p50_ms": 3.657,
+          "p95_ms": 4.496,
+          "p99_ms": 5.863,
+          "max_ms": 7.134
+        },
+        "gateway": {
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 7.959,
+          "stdev_ms": 1.553,
+          "min_ms": 4.543,
+          "p50_ms": 7.765,
+          "p95_ms": 10.701,
+          "p99_ms": 12.43,
+          "max_ms": 14.068
+        },
+        "overhead": {
+          "p50_ms": 4.108,
+          "p95_ms": 6.205,
+          "mean_ms": 4.215
+        }
+      },
+      "concurrent": {
+        "direct": {
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 31.041,
+          "stdev_ms": 5.029,
+          "min_ms": 19.403,
+          "p50_ms": 31.091,
+          "p95_ms": 39.385,
+          "p99_ms": 42.774,
+          "max_ms": 51.6,
+          "wall_time_s": 0.635,
+          "throughput_rps": 315.1
+        },
+        "gateway": {
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 65.127,
+          "stdev_ms": 9.446,
+          "min_ms": 22.762,
+          "p50_ms": 66.413,
+          "p95_ms": 77.472,
+          "p99_ms": 84.458,
+          "max_ms": 99.532,
+          "wall_time_s": 1.319,
+          "throughput_rps": 151.6
+        },
+        "overhead": {
+          "p50_ms": 35.322,
+          "p95_ms": 38.087,
+          "mean_ms": 34.086
+        }
+      }
+    },
+    "stdio": {
+      "sequential": {
+        "direct": {
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 1.346,
+          "stdev_ms": 0.124,
+          "min_ms": 1.194,
+          "p50_ms": 1.311,
+          "p95_ms": 1.595,
+          "p99_ms": 1.833,
+          "max_ms": 1.998
+        },
+        "gateway": {
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 7.023,
+          "stdev_ms": 3.052,
+          "min_ms": 5.782,
+          "p50_ms": 6.493,
+          "p95_ms": 8.404,
+          "p99_ms": 11.981,
+          "max_ms": 47.664
+        },
+        "overhead": {
+          "p50_ms": 5.182,
+          "p95_ms": 6.809,
+          "mean_ms": 5.677
+        }
+      },
+      "concurrent": {
+        "direct": {
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 5.878,
+          "stdev_ms": 0.841,
+          "min_ms": 4.462,
+          "p50_ms": 5.755,
+          "p95_ms": 7.382,
+          "p99_ms": 8.093,
+          "max_ms": 8.863,
+          "wall_time_s": 0.121,
+          "throughput_rps": 1658.1
+        },
+        "gateway": {
+          "calls": 200,
+          "errors": 0,
+          "mean_ms": 38.768,
+          "stdev_ms": 9.488,
+          "min_ms": 21.586,
+          "p50_ms": 38.502,
+          "p95_ms": 58.952,
+          "p99_ms": 62.365,
+          "max_ms": 67.623,
+          "wall_time_s": 0.791,
+          "throughput_rps": 252.8
+        },
+        "overhead": {
+          "p50_ms": 32.747,
+          "p95_ms": 51.57,
+          "mean_ms": 32.89
+        }
+      }
+    }
+  }
+}

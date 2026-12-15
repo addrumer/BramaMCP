@@ -118,6 +118,15 @@ def client_transport(report: dict) -> str:
     return CLIENT_TRANSPORT_NAMES[report["parameters"].get("gateway_transport", "sse")]
 
 
+# Wersja protokołu MCP użyta w pomiarze. Starsze wyniki nie zapisywały parametru "protocol" -
+# powstały, zanim brama uzgadniała wersję przez server/discover, czyli w wersji 2025-11-25.
+PROTOCOL_VERSIONS = {"auto": "2026-07-28", "legacy": "2025-11-25"}
+
+
+def protocol_version(report: dict) -> str:
+    return PROTOCOL_VERSIONS[report["parameters"].get("protocol", "legacy")]
+
+
 def environment_line(env: dict) -> str:
     return (f"Python {env['python']}, {env['platform'].split('-')[0]}, "
             f"{env['cpu_count']} rdzeni logicznych, SDK mcp {env['mcp']}.")
@@ -146,7 +155,7 @@ def plot_result(path: Path, report: dict) -> Path:
     all_values = [results[t][s][p]["p50_ms"] for t in transports for s in SCENARIOS for p in ("direct", "gateway")]
     style_axes(fig, axes, transports, all_values, params["concurrency"], "Mediana opóźnienia [ms], skala logarytmiczna")
     footer = (f"Mediana z {params['calls']} wywołań na scenariusz (po {params['warmup']} wywołaniach rozgrzewających), "
-              f"klient łączy się z bramą przez {client_transport(report)}.\n"
+              f"klient łączy się z bramą przez {client_transport(report)}, protokół MCP {protocol_version(report)}.\n"
               f"Wszystkie procesy na jednym komputerze (localhost): {environment_line(report['environment'])}")
     return finish_figure(fig, axes, "Opóźnienie wywołania narzędzia MCP: bezpośrednio i przez bramę",
                          footer, path.with_suffix(".png"))

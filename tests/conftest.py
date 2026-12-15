@@ -2,6 +2,8 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 # Testowe klucze i konfiguracja ustawiane przed importem gateway.main
 # (brama bez kluczy i bez klientów nie startuje). pytest wczytuje conftest.py
 # przed modułami testów, więc wartości są gotowe na czas importu.
@@ -38,3 +40,12 @@ class DirectSessions:
 
     def session(self, server_name, config):
         return self.opener(config)
+
+
+@pytest.fixture(autouse=True)
+def clear_tool_cache():
+    """Listy narzędzi zapamiętane w jednym teście nie mogą wpływać na kolejne."""
+    from gateway.router import tool_cache
+    tool_cache.clear()
+    yield
+    tool_cache.clear()

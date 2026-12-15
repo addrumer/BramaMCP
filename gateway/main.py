@@ -11,7 +11,7 @@ from mcp.server.sse import SseServerTransport
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from pydantic import field_validator
 
-from gateway.router import gateway_server
+from gateway.router import STREAMABLE_HTTP_PATH, gateway_server, tool_cache
 from gateway.config import load_config, ServerConfig, validate_server_name
 from gateway.registry import registry
 from gateway.metrics import metrics_registry
@@ -138,8 +138,9 @@ async def add_server(registration: ServerRegistration):
     replaced = previous is not None
     registry.add_server(registration.name, config)
     if replaced and previous != config:
-        # Sesja otwarta ze starą konfiguracją (np. innym adresem) nie będzie już używana
+        # Sesja i lista narzędzi ze starej konfiguracji (np. innego adresu) nie będą już używane
         session_pool.remove(registration.name)
+        tool_cache.discard(registration.name)
     # Zmiana konfiguracji w trakcie działania - wpis audytowy (bez nagłówków i zmiennych środowiskowych)
     log_event(logging.INFO, "server_added", server=registration.name, transport=config.transport,
               url=config.url, replaced=replaced)
@@ -156,6 +157,7 @@ async def remove_server(name: str):
         raise HTTPException(status_code=404, detail=f"Server not found: {name}")
     registry.remove_server(name)
     session_closed = session_pool.remove(name)
+    tool_cache.discard(name)
     log_event(logging.INFO, "server_removed", server=name, session_closed=session_closed)
     return {"message": f"Server {name} removed."}
 
@@ -239,7 +241,7 @@ class StreamableHTTPRoute:
     async def __call__(self, scope, receive, send):
         await auth_middleware(scope, receive, send, streamable_http_endpoint)
 
-app.add_route("/mcp", StreamableHTTPRoute(), methods=["GET", "POST", "DELETE"])
+app.add_route(STREAMABLE_HTTP_PATH, StreamableHTTPRoute(), methods=["GET", "POST", "DELETE"])
 
 if __name__ == "__main__":
     uvicorn.run("gateway.main:app", host="0.0.0.0", port=8000, reload=False)

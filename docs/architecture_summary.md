@@ -30,7 +30,9 @@ Brama łączy narzędzia wielu serwerów w jedną listę. Aby uniknąć konflikt
 
 ## 3. Transporty i niezależność od implementacji serwerów
 
-**Brama → serwery.** Obsługiwane są trzy transporty MCP: SSE (wersja protokołu 2024-11-05), Streamable HTTP (od 2025-03-26) i stdio (serwer jako proces potomny). Każdy transport to jedna funkcja w `gateway/transports.py` zarejestrowana w słowniku `TRANSPORTS`; reszta bramy dostaje gotową, zainicjalizowaną sesję MCP i nie zależy od transportu. Negocjację wersji protokołu wykonuje SDK MCP podczas inicjalizacji sesji.
+**Brama → serwery.** Obsługiwane są trzy transporty MCP: SSE (wprowadzony w wersji protokołu 2024-11-05), Streamable HTTP (od 2025-03-26) i stdio (serwer jako proces potomny). Każdy transport to jedna funkcja w `gateway/transports.py` zarejestrowana w słowniku `TRANSPORTS`; reszta bramy dostaje gotową sesję MCP z uzgodnioną wersją protokołu i nie zależy od transportu.
+
+**Wersje protokołu.** MCP ma dwie generacje wersji: 2024-11-05…2025-11-25 uzgadniane żądaniem `initialize` oraz bezstanową 2026-07-28 z `server/discover` i wersją w kopercie każdego żądania (bez `initialize` i `ping`). Brama uzgadnia wersję osobno z każdym serwerem: najpierw proponuje najnowszą przez `server/discover`, a gdy serwer jej nie zna, wraca do `initialize` (opcja `protocol: legacy` pomija tę próbę). Wersja klienta i wersja serwera są od siebie niezależne: brama przekłada komunikaty, więc klient w wersji 2026-07-28 korzysta z serwera znającego tylko 2024-11-05. Współpracę z inną implementacją sprawdza test z serwerem napisanym ręcznie bez SDK (`mock_servers/legacy_server`), a serwer zgłaszający nieznaną wersję jest odrzucany z czytelną przyczyną. Uzgodniona wersja i implementacja serwera są widoczne w `GET /api/servers` i w logu.
 
 **Nowy serwer bez zmian w kodzie.** Serwer dodaje się wpisem w pliku konfiguracyjnym albo przez `POST /api/servers` w trakcie działania bramy, a usuwa przez `DELETE /api/servers/{nazwa}` (zamyka to też sesję z serwerem). `GET /api/servers` pokazuje stan połączenia z każdym serwerem, a z `?check=true` sprawdza wszystkie serwery aktywnie (połączenie i ping MCP). Serwery stdio można dodać wyłącznie w pliku konfiguracyjnym, bo przez API oznaczałoby to uruchamianie dowolnych komend na maszynie bramy.
 
@@ -53,6 +55,8 @@ Pula utrzymuje jedną trwałą sesję na serwer, współdzieloną przez wszystki
 - wywołania narzędzi nie są ponawiane automatycznie: po zerwaniu połączenia w trakcie wywołania nie wiadomo, czy narzędzie zostało wykonane (semantyka „co najwyżej raz”).
 
 Po wprowadzeniu puli narzut spadł do ok. 3,7 ms dla wszystkich transportów.
+
+**Pamięć podręczna list narzędzi.** Brama zapamiętuje listę narzędzi każdego serwera na 30 s, a nieudane pobranie na 10 s. Powody są dwa. Bez niej czas `tools/list` rósł liniowo z liczbą serwerów (ok. 2,3 ms na serwer). Do tego w wersji 2026-07-28 SDK przy każdym `tools/call` przez Streamable HTTP wywołuje handler `tools/list` bramy, żeby sprawdzić nagłówki `Mcp-Param-*` względem schematu narzędzia. Bez pamięci podręcznej każde wywołanie narzędzia odpytywałoby wszystkie serwery. Pomiar wykazał wtedy narzut ok. 12 ms zamiast ok. 4 ms przy trzech serwerach. To wewnętrzne listowanie nie zużywa też limitu żądań klienta. Brama rozpoznaje je po nagłówku `Mcp-Method`, któremu ufa tylko tam, gdzie SDK sprawdza jego zgodność z treścią żądania (`/mcp`, wersja 2026-07-28). Wpis dotyczy konkretnej konfiguracji serwera, a równoczesne listowania czekają na jedno pobranie.
 
 ## 5. Odporność na awarie serwerów
 
@@ -89,5 +93,5 @@ Skrypty w `benchmarks/` same uruchamiają środowisko i zapisują wyniki w JSON 
 - Stan lokalny dla instancji: limity żądań, metryki i serwery dodane przez API dotyczą jednej instancji. Przy wielu instancjach wspólny limit wymagałby zewnętrznego magazynu (np. Redis), a źródłem prawdy o serwerach powinien być plik konfiguracyjny.
 - Rejestr serwerów i metryki są przechowywane w pamięci i nie przetrwają restartu.
 - Brama przekazuje narzędzia (`tools/*`); zasoby (`resources/*`) i prompty (`prompts/*`) MCP nie są agregowane.
-- Listy narzędzi mogłyby być przechowywane w pamięci podręcznej i odświeżane po powiadomieniu `notifications/tools/list_changed`, co uniezależniłoby czas listowania od liczby serwerów.
+- Lista narzędzi serwera odświeża się po upływie czasu ważności. Odświeżanie na powiadomienie `notifications/tools/list_changed` pokazywałoby nowe narzędzia od razu, a odświeżanie w tle (zwracanie poprzedniej listy w trakcie pobierania nowej) usunęłoby sporadyczne dłuższe listowania po wygaśnięciu wpisu.
 - Metryki są udostępniane w formacie JSON; eksport w formacie Prometheus/OpenTelemetry pozwoliłby podłączyć gotowe narzędzia do wykresów i alertów.

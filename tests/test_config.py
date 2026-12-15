@@ -57,6 +57,14 @@ def test_invalid_server_names(name):
         GatewayConfig(servers={name: ServerConfig(url="http://x")})
 
 
+def test_protocol_mode():
+    """Domyślnie brama uzgadnia najnowszą wspólną wersję protokołu; "legacy" wymusza initialize."""
+    assert ServerConfig(url="http://x").protocol == "auto"
+    assert ServerConfig(url="http://x", protocol="legacy").protocol == "legacy"
+    with pytest.raises(ValidationError):
+        ServerConfig(url="http://x", protocol="2024-11-05")
+
+
 @pytest.mark.parametrize("path", ["config.yaml", "config-docker.yaml"])
 def test_repository_configs_are_valid(monkeypatch, path):
     """Pliki konfiguracyjne z repozytorium przechodzą walidację i zawierają wszystkie trzy transporty."""
